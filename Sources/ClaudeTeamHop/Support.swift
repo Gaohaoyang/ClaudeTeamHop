@@ -1,0 +1,210 @@
+import AppKit
+import Foundation
+
+// MARK: - Paths
+
+enum Paths {
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+    static let configDir = home.appendingPathComponent(".config/claudeteamhop")
+    static let configFile = configDir.appendingPathComponent("config.json")
+    static let supportDir = home.appendingPathComponent("Library/Application Support/ClaudeTeamHop")
+    static let helperDir = supportDir.appendingPathComponent("helper")
+    static let backupDir = supportDir.appendingPathComponent("backups")
+    static let logDir = home.appendingPathComponent("Library/Logs/ClaudeTeamHop")
+    static let desktopLogDir = home.appendingPathComponent("Library/Logs/Claude")
+    static let desktopLog = desktopLogDir.appendingPathComponent("main.log")
+    static let desktopData = home.appendingPathComponent("Library/Application Support/Claude")
+    static let chromeData = home.appendingPathComponent("Library/Application Support/Google/Chrome")
+    static let extensionID = "fcoeoabgfenejglbffodgkkbkcdhcgfn"
+
+    static func extensionStorage(profile: String) -> URL {
+        chromeData.appendingPathComponent(profile)
+            .appendingPathComponent("Local Extension Settings")
+            .appendingPathComponent(extensionID)
+    }
+}
+
+// MARK: - Config
+
+struct Team: Codable, Equatable {
+    /// The org name as claude.ai's account menu shows it.
+    var name: String
+    /// Learned from Desktop's log the first time ClaudeTeamHop switches to the team.
+    var orgUuid: String?
+}
+
+struct Config: Codable {
+    var teams: [Team]
+    /// Chrome profile folder that holds the Claude in Chrome extension.
+    var chromeProfile: String?
+    /// Absolute path to a node binary (the LevelDB helper runs on it).
+    var nodePath: String?
+    /// Folder the relay session opens in.
+    var relayFolder: String?
+    /// Send the "please continue" message to interrupted sessions after a switch.
+    var relayEnabled: Bool?
+    /// Teams in the account menu that ClaudeTeamHop leaves out.
+    var ignoredTeams: [String]?
+    var autoSwitch: Bool?
+    /// Leave the current team when its 5-hour usage reaches this percent.
+    var fiveHourSwitchAt: Double?
+    /// Leave the current team when its weekly usage reaches this percent.
+    var weeklySwitchAt: Double?
+    /// Only move to teams below these.
+    var targetFiveHourMax: Double?
+    var targetWeeklyMax: Double?
+    /// Connectors the user relies on; a target that has them signed in ranks first.
+    var coreConnectors: [String]?
+    var launchAtLogin: Bool?
+
+    var policy: Policy {
+        Policy(fiveHourSwitchAt: fiveHourSwitchAt ?? 90, weeklySwitchAt: weeklySwitchAt ?? 95,
+               targetFiveHourMax: targetFiveHourMax ?? 70, targetWeeklyMax: targetWeeklyMax ?? 85)
+    }
+
+    var profile: String { chromeProfile ?? "Profile 1" }
+    var names: [String] { teams.map(\.name) }
+
+    static let defaults = Config(
+        // Filled in on the first usage refresh with every team the account belongs to.
+        teams: [],
+        chromeProfile: "Profile 1", nodePath: nil, relayFolder: nil, relayEnabled: true, ignoredTeams: ["Personal"], autoSwitch: true,
+        fiveHourSwitchAt: 90, weeklySwitchAt: 95, targetFiveHourMax: 70, targetWeeklyMax: 85, coreConnectors: nil, launchAtLogin: true)
+
+    static func load() -> Config {
+        if let data = try? Data(contentsOf: Paths.configFile),
+           let cfg = try? JSONDecoder().decode(Config.self, from: data) {
+            return cfg
+        }
+        let cfg = Config.defaults
+        cfg.save()
+        return cfg
+    }
+
+    func save() {
+        try? FileManager.default.createDirectory(at: Paths.configDir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(self) { try? data.write(to: Paths.configFile) }
+    }
+
+    func team(matching query: String) -> Team? {
+        let q = query.lowercased()
+        return teams.first { $0.orgUuid?.lowercased() == q || $0.name.lowercased() == q }
+            ?? teams.first { ($0.orgUuid?.lowercased().hasPrefix(q) ?? false) || $0.name.lowercased().contains(q) }
+    }
+
+    func team(uuid: String?) -> Team? { uuid == nil ? nil : teams.first { $0.orgUuid == uuid } }
+
+    /// Records the org id Desktop reported after switching to `name`.
+    mutating func learn(name: String, uuid: String) {
+        for i in teams.indices where teams[i].orgUuid == uuid && teams[i].name != name { teams[i].orgUuid = nil }
+        if let i = teams.firstIndex(where: { $0.name == name }) { teams[i].orgUuid = uuid }
+        else { teams.append(Team(name: name, orgUuid: uuid)) }
+        save()
+    }
+
+    /// Merges the org names read from the account menu, keeping learned ids.
+    mutating func merge(discovered: [String]) {
+        var out: [Team] = []
+        if ignoredTeams == nil { ignoredTeams = ["Personal"] }
+        for n in discovered where !(ignoredTeams ?? []).contains(n) {
+            if let t = teams.first(where: { $0.name == n }) ?? teams.first(where: { n.hasPrefix($0.name) || $0.name.hasPrefix(n) }) {
+                out.append(Team(name: n, orgUuid: t.orgUuid))
+            } else {
+                out.append(Team(name: n, orgUuid: nil))
+            }
+        }
+        if !out.isEmpty { teams = out; save() }
+    }
+    func name(of uuid: String?) -> String { team(uuid: uuid)?.name ?? (uuid.map { String($0.prefix(8)) } ?? "未知") }
+}
+
+// MARK: - Logging
+
+enum Log {
+    nonisolated(unsafe) static var echo = true
+    static let file = Paths.logDir.appendingPathComponent("claudeteamhop.log")
+    private static let lock = NSLock()
+
+    static func info(_ message: String) {
+        let line = "\(stamp()) \(message)"
+        lock.lock(); defer { lock.unlock() }
+        if echo { print(line); fflush(stdout) }
+        try? FileManager.default.createDirectory(at: Paths.logDir, withIntermediateDirectories: true)
+        let data = Data((line + "\n").utf8)
+        if let h = try? FileHandle(forWritingTo: file) {
+            h.seekToEndOfFile(); h.write(data); try? h.close()
+        } else {
+            try? data.write(to: file)
+        }
+    }
+
+    static func stamp(_ date: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.string(from: date)
+    }
+}
+
+// MARK: - Process helpers
+
+struct RunResult {
+    var status: Int32
+    var out: String
+    var err: String
+    var ok: Bool { status == 0 }
+}
+
+@discardableResult
+func run(_ path: String, _ args: [String], timeout: TimeInterval = 120) -> RunResult {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: path)
+    p.arguments = args
+    var env = ProcessInfo.processInfo.environment
+    env["PATH"] = (env["PATH"] ?? "") + ":/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+    p.environment = env
+    let out = Pipe(), err = Pipe()
+    p.standardOutput = out
+    p.standardError = err
+    do { try p.run() } catch { return RunResult(status: -1, out: "", err: "\(error)") }
+    let deadline = Date().addingTimeInterval(timeout)
+    var outData = Data(), errData = Data()
+    let group = DispatchGroup()
+    group.enter(); DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+    group.enter(); DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+    while p.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    if p.isRunning { p.terminate() }
+    _ = group.wait(timeout: .now() + 5)
+    p.waitUntilExit()
+    return RunResult(status: p.terminationStatus,
+                     out: String(decoding: outData, as: UTF8.self),
+                     err: String(decoding: errData, as: UTF8.self))
+}
+
+/// Polls `body` until it returns a value or `timeout` passes.
+func waitFor<T>(_ timeout: TimeInterval, every interval: TimeInterval = 0.3, _ body: () -> T?) -> T? {
+    let deadline = Date().addingTimeInterval(timeout)
+    repeat {
+        if let v = body() { return v }
+        Thread.sleep(forTimeInterval: interval)
+    } while Date() < deadline
+    return body()
+}
+
+func notify(_ title: String, _ body: String) {
+    func esc(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
+    run("/usr/bin/osascript", ["-e", "display notification \"\(esc(body))\" with title \"\(esc(title))\""], timeout: 10)
+}
+
+func readJSON(_ url: URL) -> [String: Any]? {
+    guard let data = try? Data(contentsOf: url) else { return nil }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+}
+
+func writeJSON<T: Encodable>(_ value: T, to url: URL) {
+    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let enc = JSONEncoder()
+    enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    if let data = try? enc.encode(value) { try? data.write(to: url) }
+}

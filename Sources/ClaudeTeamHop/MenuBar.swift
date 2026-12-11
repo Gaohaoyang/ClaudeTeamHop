@@ -1,0 +1,298 @@
+import AppKit
+import ServiceManagement
+
+final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var item: NSStatusItem!
+    private var busy = false
+    private var lastStatus = ""
+    private var snapshot: Snapshot?
+    private var refreshing = false
+    private var pending: (team: Team, fireAt: Date, reason: String)?
+    private var pendingTimer: Timer?
+    private var pollTimer: Timer?
+    private var lastSwitchAt: Date?
+    private var snoozeUntil: Date?
+    private var lastNoTargetNotice: Date?
+
+    static let cooldown: TimeInterval = 20 * 60
+    static let grace: TimeInterval = 60
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Log.echo = false
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = NSImage(systemSymbolName: "person.2.circle", accessibilityDescription: "ClaudeTeamHop")
+        item.button?.imagePosition = .imageLeading
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        updateTitle()
+        if !AX.trusted { AX.promptForTrust() }
+        let cfg = Config.load()
+        if cfg.launchAtLogin ?? true { setLaunchAtLogin(true) }
+        refresh()
+    }
+
+    // MARK: polling and auto-switch
+
+    private func schedulePoll() {
+        pollTimer?.invalidate()
+        let hot = (snapshot?.currentUsage?.peak ?? 0) >= 75
+        pollTimer = Timer.scheduledTimer(withTimeInterval: hot ? 120 : 300, repeats: false) { [weak self] _ in self?.refresh() }
+    }
+
+    private func refresh() {
+        guard !refreshing else { return }
+        refreshing = true
+        DispatchQueue.global(qos: .utility).async {
+            var cfg = Config.load()
+            let snap = Snapshot.take(&cfg)
+            DispatchQueue.main.async {
+                self.snapshot = snap
+                self.refreshing = false
+                self.updateTitle()
+                self.evaluate(cfg)
+                self.schedulePoll()
+            }
+        }
+    }
+
+    private func evaluate(_ cfg: Config) {
+        guard cfg.autoSwitch ?? true, !busy, pending == nil, let snap = snapshot, let reason = snap.leaveReason else { return }
+        if let t = lastSwitchAt, Date().timeIntervalSince(t) < Self.cooldown { return }
+        if let s = snoozeUntil, Date() < s { return }
+        guard let next = snap.next, let team = cfg.team(uuid: next.orgUuid) else {
+            if lastNoTargetNotice.map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
+                notify("ClaudeTeamHop", "\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切")
+                lastNoTargetNotice = Date()
+            }
+            return
+        }
+        pending = (team, Date().addingTimeInterval(Self.grace), reason)
+        notify("ClaudeTeamHop · 即将自动切换", "\(cfg.name(of: snap.current)) \(reason)，\(Int(Self.grace)) 秒后切到 \(team.name)。Desktop 里没发出的草稿会被删掉，要取消，点菜单栏的 ClaudeTeamHop。")
+        pendingTimer = Timer.scheduledTimer(withTimeInterval: Self.grace, repeats: false) { [weak self] _ in self?.firePending() }
+        updateTitle()
+    }
+
+    private func firePending() {
+        guard let p = pending else { return }
+        pending = nil
+        doSwitch(p.team, label: "自动切换（\(p.reason)）")
+    }
+
+    @objc private func cancelPending() {
+        pendingTimer?.invalidate()
+        pending = nil
+        snoozeUntil = Date().addingTimeInterval(30 * 60)
+        lastStatus = "已取消自动切换，30 分钟内不再自动切"
+        updateTitle()
+    }
+
+    private func doSwitch(_ team: Team, label: String) {
+        let cfg = Config.load()
+        background(label) {
+            let r = Switcher.run(to: team, cfg: cfg)
+            DispatchQueue.main.async { self.lastSwitchAt = Date() }
+            if r.desktopOk && !r.chromeOk, let uuid = r.toOrg, r.chrome.contains("没跟上") || r.chrome.contains("没切成") {
+                Log.info("扩展没跟上，重启 Chrome 强制切换")
+                let ok = Chrome.forceOrg(uuid, cfg: cfg) && Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 60)
+                return r.summary + (ok ? "｜重启 Chrome 后扩展已切好" : "｜重启 Chrome 后扩展仍未切好")
+            }
+            return r.summary
+        }
+    }
+
+    // MARK: menu
+
+    private func updateTitle() {
+        if busy { item.button?.title = " 切换中…"; return }
+        if let p = pending { item.button?.title = " ⏳ \(p.team.name)"; return }
+        guard let u = snapshot?.currentUsage else { item.button?.title = " ClaudeTeamHop"; return }
+        func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))" } ?? "–" }
+        item.button?.title = " \(String(u.name.prefix(16))) \(pct(u.fiveHour))%·\(pct(u.sevenDay))%"
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let cfg = Config.load()
+        let snap = snapshot
+        let current = snap?.current ?? DesktopLog.currentOrg()
+
+        if let p = pending {
+            let left = max(0, Int(p.fireAt.timeIntervalSinceNow))
+            let mi = NSMenuItem(title: "⏳ \(left) 秒后自动切到 \(p.team.name)（\(p.reason)）— 点此取消", action: #selector(cancelPending), keyEquivalent: "")
+            mi.target = self
+            menu.addItem(mi)
+            menu.addItem(.separator())
+        }
+        info(menu, busy ? "正在切换，请稍候…" : "当前：\(cfg.name(of: current))" + (snap?.currentUsage.map { "　" + $0.line } ?? ""))
+        if let snap {
+            info(menu, "下一个：" + (snap.next.map { "\($0.name)（\($0.line)）" } ?? "没有符合条件的 team"))
+            if let r = snap.leaveReason { info(menu, "当前 team 已到阈值：\(r)") }
+            info(menu, "用量更新于 \(Log.stamp(snap.at).suffix(8))")
+        } else {
+            info(menu, refreshing ? "正在读取用量…" : "还没有用量数据")
+        }
+        if !lastStatus.isEmpty { info(menu, String(lastStatus.prefix(140))) }
+        menu.addItem(.separator())
+
+        let usages = Dictionary(uniqueKeysWithValues: (snap?.usages ?? []).map { ($0.orgUuid, $0) })
+        for team in cfg.teams {
+            var title = team.name
+            if let id = team.orgUuid, let u = usages[id] { title += "　" + u.line }
+            if let id = team.orgUuid, let m = snap?.missing[id], !m.isEmpty { title += "｜缺 " + Snapshot.label(m, blocked: snap?.blocked[id]) }
+            if let id = team.orgUuid, id == snap?.next?.orgUuid { title = "→ " + title }
+            let mi = NSMenuItem(title: title, action: #selector(switchClicked(_:)), keyEquivalent: "")
+            mi.target = self
+            mi.representedObject = team.name
+            mi.state = team.orgUuid != nil && team.orgUuid == current ? .on : .off
+            mi.isEnabled = !busy
+            menu.addItem(mi)
+        }
+        menu.addItem(.separator())
+
+        let auto = NSMenuItem(title: "到阈值自动切换（\(cfg.policy.summary)）", action: #selector(toggleAuto), keyEquivalent: "")
+        auto.target = self
+        auto.state = (cfg.autoSwitch ?? true) ? .on : .off
+        menu.addItem(auto)
+        add(menu, "立即刷新用量", #selector(refreshNow))
+        add(menu, "刷新 team 列表（读 Desktop 菜单）", #selector(refreshTeams))
+        add(menu, "查看状态", #selector(showStatus))
+        add(menu, "一次性准备（会重启 Chrome 一次）…", #selector(setupClicked))
+        add(menu, "强制把 Chrome 扩展切到 Desktop 的 team（重启 Chrome）", #selector(forceChromeClicked))
+        let login = NSMenuItem(title: "登录时启动", action: #selector(toggleLogin), keyEquivalent: "")
+        login.target = self
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(login)
+        add(menu, "打开日志文件夹", #selector(openLogs))
+        add(menu, "编辑配置", #selector(openConfig))
+        menu.addItem(.separator())
+        add(menu, "退出 ClaudeTeamHop", #selector(quit), enabledWhileBusy: true)
+    }
+
+    private func info(_ menu: NSMenu, _ title: String) {
+        let mi = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        mi.isEnabled = false
+        menu.addItem(mi)
+    }
+
+    private func add(_ menu: NSMenu, _ title: String, _ sel: Selector, enabledWhileBusy: Bool = false) {
+        let mi = NSMenuItem(title: title, action: sel, keyEquivalent: "")
+        mi.target = self
+        mi.isEnabled = enabledWhileBusy || !busy
+        menu.addItem(mi)
+    }
+
+    private func confirm(_ title: String, _ text: String, ok: String = "继续") -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.addButton(withTitle: ok)
+        a.addButton(withTitle: "取消")
+        return a.runModal() == .alertFirstButtonReturn
+    }
+
+    private func background(_ label: String, _ work: @escaping () -> String) {
+        busy = true
+        updateTitle()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = work()
+            DispatchQueue.main.async {
+                self.busy = false
+                self.lastStatus = result
+                self.updateTitle()
+                notify("ClaudeTeamHop · \(label)", String(result.prefix(220)))
+                self.refresh()
+            }
+        }
+    }
+
+    // MARK: actions
+
+    @objc private func switchClicked(_ sender: NSMenuItem) {
+        let cfg = Config.load()
+        guard let name = sender.representedObject as? String, let team = cfg.teams.first(where: { $0.name == name }) else { return }
+        guard AX.trusted else {
+            AX.promptForTrust()
+            _ = confirm("需要辅助功能权限", "请在 系统设置 → 隐私与安全性 → 辅助功能 里打开 ClaudeTeamHop，然后再点一次。", ok: "好")
+            return
+        }
+        guard confirm("切到 \(team.name)？",
+                      "Desktop 里正在跑的本地会话会被中断，切完后 ClaudeTeamHop 会自动让它们继续，并检查 artifact 和 connector。\nChrome 里会短暂打开一个 claude.ai 窗口让扩展跟上，完成后自动关闭。",
+                      ok: "切换") else { return }
+        pendingTimer?.invalidate()
+        pending = nil
+        doSwitch(team, label: "切换")
+    }
+
+    @objc private func toggleAuto() {
+        var cfg = Config.load()
+        cfg.autoSwitch = !(cfg.autoSwitch ?? true)
+        cfg.save()
+        if cfg.autoSwitch == false { pendingTimer?.invalidate(); pending = nil }
+        lastStatus = cfg.autoSwitch == true ? "自动切换已打开" : "自动切换已关闭"
+        updateTitle()
+        if cfg.autoSwitch == true { evaluate(cfg) }
+    }
+
+    @objc private func refreshNow() { refresh() }
+
+    @objc private func refreshTeams() {
+        background("刷新 team") {
+            var cfg = Config.load()
+            guard let names = Switcher.discoverTeams(&cfg) else { return "读不到 Desktop 的 team 菜单" }
+            return "共 \(cfg.teams.count) 个：\(cfg.names.joined(separator: "、"))（读到 \(names.count) 个）"
+        }
+    }
+
+    @objc private func showStatus() {
+        background("状态") {
+            var cfg = Config.load()
+            return Switcher.status(cfg) + "\n" + Snapshot.take(&cfg).describe(cfg)
+        }
+    }
+
+    @objc private func setupClicked() {
+        let cfg = Config.load()
+        if !AX.trusted { AX.promptForTrust() }
+        guard confirm("一次性准备", "会做三件事：\n1. 检查辅助功能权限\n2. 安装读写扩展存储的小脚本\n3. 退出并重开 Chrome 一次（自动恢复标签页），打开扩展的「跟随 claude.ai」模式。\n\n请先保存 Chrome 里没提交的表单。") else { return }
+        background("一次性准备") {
+            guard Helper.install(cfg) else { return "辅助脚本安装失败，看日志" }
+            if Chrome.extensionState(cfg)?.followEnabled == true { return "已经准备好了" }
+            let ok = Chrome.enableFollow(cfg)
+            Thread.sleep(forTimeInterval: 6)
+            return ok && Chrome.extensionState(cfg)?.followEnabled == true ? "准备完成：扩展跟随已开启" : "准备未完成，看日志"
+        }
+    }
+
+    @objc private func forceChromeClicked() {
+        let cfg = Config.load()
+        guard let uuid = DesktopLog.currentOrg() else { return }
+        let team = cfg.name(of: uuid)
+        guard confirm("重启 Chrome？", "会退出并重开 Chrome（恢复标签页），把扩展切到 \(team)。") else { return }
+        background("强制切 Chrome") {
+            let ok = Chrome.forceOrg(uuid, cfg: cfg) && Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 60)
+            return ok ? "扩展已切到 \(team)" : "扩展仍未切到 \(team)，看日志"
+        }
+    }
+
+    private func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            Log.info("登录时启动设置失败：\(error)")
+        }
+    }
+
+    @objc private func toggleLogin() {
+        var cfg = Config.load()
+        let on = SMAppService.mainApp.status != .enabled
+        setLaunchAtLogin(on)
+        cfg.launchAtLogin = on
+        cfg.save()
+    }
+
+    @objc private func openLogs() { NSWorkspace.shared.open(Paths.logDir) }
+    @objc private func openConfig() { _ = Config.load(); NSWorkspace.shared.open(Paths.configFile) }
+    @objc private func quit() { NSApp.terminate(nil) }
+}

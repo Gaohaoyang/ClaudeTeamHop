@@ -1,0 +1,156 @@
+import AppKit
+
+let usage = """
+ClaudeTeamHop — switch Claude Desktop between teams, keep Claude in Chrome on the same team,
+watch every team's usage and move to the best one automatically.
+
+  claudeteamhop                       menu bar app (default when launched as ClaudeTeamHop.app)
+  claudeteamhop status                Desktop / extension teams and readiness
+  claudeteamhop usage                 5-hour / weekly usage of every team, missing connectors, next pick
+  claudeteamhop connectors [--all]    connector sign-in state per team
+  claudeteamhop teams                 read the team list from Desktop's account menu
+  claudeteamhop switch <team> [--no-relay] [--restart-fallback] [--force-chrome]
+  claudeteamhop setup [--yes]         install the helper and turn on the extension's follow mode
+                                (quits and reopens Chrome once)
+  claudeteamhop chrome <team>         only move claude.ai in Chrome (and so the extension)
+  claudeteamhop chrome-probe          read the team menu of claude.ai in Chrome without switching
+  claudeteamhop force-chrome <team>   fallback: restart Chrome with the extension set to <team>
+  claudeteamhop relay-test            open a relay session with a harmless prompt and press Send
+  claudeteamhop affected [since]      sessions a switch hurt since "yyyy-MM-dd HH:mm:ss"
+"""
+
+func team(_ cfg: Config, _ args: [String]) -> Team {
+    guard let q = args.first(where: { !$0.hasPrefix("--") }), let t = cfg.team(matching: q) else {
+        print("找不到 team。可选：\(cfg.names.joined(separator: " / "))"); exit(2)
+    }
+    return t
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+let cfg = Config.load()
+
+switch args.first {
+case nil where Bundle.main.bundleURL.pathExtension == "app" && isatty(STDIN_FILENO) == 0, "menubar":
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let delegate = MenuBarApp()
+    app.delegate = delegate
+    app.run()
+
+case "status":
+    print(Switcher.status(cfg))
+
+case "usage":
+    var c = cfg
+    print(Snapshot.take(&c).describe(c))
+
+case "connectors":
+    for t in cfg.teams where t.orgUuid != nil {
+        guard let list = Connectors.list(orgUuid: t.orgUuid!) else { print("\(t.name)：读不到"); continue }
+        let byStatus = Dictionary(grouping: list, by: { $0.status })
+        print("\(t.name)：" + byStatus.map { "\($0.key) \($0.value.count)" }.sorted().joined(separator: "，"))
+        print("    已连：" + list.filter { $0.status == "connected" }.map(\.name).joined(separator: "、"))
+        let broken = list.filter { $0.status == "needs_reconnect" }.map(\.name)
+        if !broken.isEmpty { print("    要重连：" + broken.joined(separator: "、")) }
+        if args.contains("--all") { for c in list where c.status == "not_connected" { print("    未连：\(c.name)") } }
+    }
+
+case "api-shape":
+    // Debug: prints the JSON structure (keys and types, no values) of a claude.ai API path.
+    func shape(_ x: Any?, _ d: Int = 0) -> Any {
+        if let o = x as? [String: Any] { return d > 3 ? "{…}" : o.mapValues { shape($0, d + 1) } }
+        if let a = x as? [Any] { return a.isEmpty ? [] : [shape(a[0], d + 1), "×\(a.count)"] }
+        if x is NSNumber { return "num" }; if x is String { return "str" }; return "null"
+    }
+    let (st, json) = Usage.get(args.count > 1 ? args[1] : "/organizations")
+    print("HTTP \(st)")
+    if let data = try? JSONSerialization.data(withJSONObject: shape(json), options: [.prettyPrinted, .sortedKeys]) {
+        print(String(decoding: data, as: UTF8.self))
+    }
+
+case "teams":
+    var c = cfg
+    if Switcher.discoverTeams(&c) != nil {
+        print("ClaudeTeamHop 管理的 team：\(c.names.joined(separator: " / "))（忽略：\((c.ignoredTeams ?? []).joined(separator: ", "))）")
+    } else {
+        print("读不到 Desktop 的 team 菜单"); exit(1)
+    }
+
+case "switch":
+    let rest = Array(args.dropFirst())
+    var o = SwitchOptions()
+    o.relay = !rest.contains("--no-relay")
+    o.restartFallback = rest.contains("--restart-fallback")
+    o.forceChromeFallback = rest.contains("--force-chrome")
+    let r = Switcher.run(to: team(cfg, rest), cfg: cfg, options: o)
+    exit(r.desktopOk && r.chromeOk ? 0 : 1)
+
+case "setup":
+    guard Helper.install(cfg) else { exit(1) }
+    if !AX.trusted { print("提示：当前进程没有辅助功能权限") }
+    if Chrome.extensionState(cfg)?.followEnabled == true { print("扩展跟随已开启"); exit(0) }
+    guard args.contains("--yes") else { print("会退出并重开 Chrome 一次。确认请加 --yes"); exit(2) }
+    let ok = Chrome.enableFollow(cfg)
+    Thread.sleep(forTimeInterval: 6)
+    print(ok && Chrome.extensionState(cfg)?.followEnabled == true ? "准备完成：扩展跟随已开启" : "准备未完成，看日志")
+
+case "chrome":
+    let t = team(cfg, Array(args.dropFirst()))
+    let outcome = Chrome.switchClaudeAi(to: t, cfg: cfg)
+    print("claude.ai：\(outcome.text)")
+    if !outcome.isFailure, let uuid = t.orgUuid {
+        print(Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 40) ? "扩展已跟到 \(t.name)" : "40 秒内扩展没跟上")
+    }
+
+case "chrome-probe":
+    print(Chrome.probe(cfg).map { "Chrome 里的 team：" + $0.joined(separator: " / ") } ?? "Chrome 里读不到 team 菜单")
+
+case "force-chrome":
+    let t = team(cfg, Array(args.dropFirst()))
+    guard let uuid = t.orgUuid else { print("\(t.name) 的 ID 还没学到，先运行 claudeteamhop usage"); exit(2) }
+    let ok = Chrome.forceOrg(uuid, cfg: cfg) && Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 60)
+    print(ok ? "扩展已切到 \(t.name)" : "扩展仍未切到 \(t.name)")
+
+case "sync-sessions":
+    // Copy sessions (with archive state and deletions) from Desktop's current team to <team>.
+    let t = team(cfg, Array(args.dropFirst()))
+    guard let from = DesktopLog.currentOrg(), let to = t.orgUuid, from != to else { print("需要一个不是当前 team 的目标"); exit(2) }
+    print("\(cfg.name(of: from)) → \(t.name)：" + Sessions.sync(from: from, to: to).text)
+
+case "connector-info":
+    // connector-info <team> <name>: the fields that say where a connector is added from.
+    guard args.count > 2, let org = team(cfg, [args[1]]).orgUuid else { print("用法：claudeteamhop connector-info <team> <connector 名>"); exit(2) }
+    let (status, json) = Usage.get("/organizations/\(org)/mcp/remote_servers_with_connection")
+    guard status == 200, let arr = json as? [[String: Any]] else { print("HTTP \(status)"); exit(1) }
+    for o in arr where ((o["name"] as? String) ?? "").localizedCaseInsensitiveContains(args[2]) {
+        for k in ["name", "directory_slug", "url", "uuid", "mcp_directory_server_uuid", "existing", "anthropic_managed", "auto_connect", "additional_install"] {
+            print("\(k)：\(o[k].map { "\($0)" } ?? "nil")")
+        }
+        print("connection：\(o["connection"] ?? "nil")")
+    }
+
+case "relay-test":
+    // relay-test <session id>: run the real relay (plan, resend, delivery check) against one session.
+    guard args.count > 1 else { print("用法：claudeteamhop relay-test <local_… 会话 id>"); exit(2) }
+    let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
+    let id = f.string(from: Date())
+    let cur = DesktopLog.currentOrg().map { cfg.name(of: $0) } ?? "当前 team"
+    let here = cfg.team(uuid: DesktopLog.currentOrg() ?? "") ?? Team(name: cur, orgUuid: DesktopLog.currentOrg())
+    var plan = Relay.makePlan(to: here, affected: [(id: args[1], reason: "tasks")], limited: [], fromName: cur, relayID: "test-\(id)")
+    for i in plan.sessions.indices {
+        plan.sessions[i].message = "【ClaudeTeamHop 接力测试】这是一条测试消息，不是真的切换了 team。请只回复“收到接力测试”，不要做其它事。（\(plan.sessions[i].marker)）"
+    }
+    writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-test-\(id).json"))
+    print("transcript：\(plan.sessions.first?.transcript ?? "找不到")")
+    print(Relay.deliver(plan))
+
+case "affected", "interrupted":
+    let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    let since = args.count > 1 ? (f.date(from: args.dropFirst().joined(separator: " ")) ?? Date().addingTimeInterval(-3600))
+                               : Date().addingTimeInterval(-3600)
+    print("受影响：\(DesktopLog.affectedSessions(since: since).map { "\($0.id) (\($0.reason))" })")
+    print("卡额度：\(DesktopLog.limitBlockedSessions())")
+
+default:
+    print(usage)
+}
