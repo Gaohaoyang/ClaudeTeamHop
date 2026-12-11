@@ -31,6 +31,16 @@ struct Team: Codable, Equatable {
     var name: String
     /// Learned from Desktop's log the first time ClaudeTeamHop switches to the team.
     var orgUuid: String?
+    /// What the menu bar shows for the team. Defaults to the initials of the name.
+    var short: String? = nil
+
+    /// "Acme Research 2" → "AR2", "Acme-invite only(Main)" → "AIO".
+    static func initials(_ name: String) -> String {
+        let bare = name.replacingOccurrences(of: #"\([^)]*\)"#, with: "", options: .regularExpression)
+        let words = bare.split { !$0.isLetter && !$0.isNumber }
+        let out = words.map { w in w.allSatisfy(\.isNumber) ? String(w) : String(w.prefix(1)).uppercased() }.joined()
+        return out.isEmpty ? String(name.prefix(4)) : out
+    }
 }
 
 struct Config: Codable {
@@ -64,6 +74,9 @@ struct Config: Codable {
 
     var profile: String { chromeProfile ?? "Profile 1" }
     var names: [String] { teams.map(\.name) }
+    func shortName(_ name: String) -> String {
+        teams.first { $0.name == name }?.short ?? Team.initials(name)
+    }
 
     static let defaults = Config(
         // Filled in on the first usage refresh with every team the account belongs to.
@@ -110,7 +123,7 @@ struct Config: Codable {
         if ignoredTeams == nil { ignoredTeams = ["Personal"] }
         for n in discovered where !(ignoredTeams ?? []).contains(n) {
             if let t = teams.first(where: { $0.name == n }) ?? teams.first(where: { n.hasPrefix($0.name) || $0.name.hasPrefix(n) }) {
-                out.append(Team(name: n, orgUuid: t.orgUuid))
+                out.append(Team(name: n, orgUuid: t.orgUuid, short: t.short))
             } else {
                 out.append(Team(name: n, orgUuid: nil))
             }

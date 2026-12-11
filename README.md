@@ -2,6 +2,9 @@
 
 A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 
+- Sits at the right end of the menu bar (so the notch does not hide it on a crowded bar; ⌘-drag
+  it elsewhere and it stays there) and shows the current team's initials with its 5-hour and
+  weekly usage, e.g. `CE1 7%·2%`. Set `"short"` on a team in the config to pick other letters.
 - Shows the 5-hour and weekly usage of every team, which core connectors each team is missing
   (marking the ones the team has not opened to you), and the team it would move to next.
 - Switches Claude Desktop through its own account menu (no restart), confirming Desktop's

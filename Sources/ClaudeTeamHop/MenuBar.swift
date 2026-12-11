@@ -19,7 +19,16 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.echo = false
+        // New menu bar items start at the far left, which is the first place the notch hides on a
+        // crowded menu bar. Start at the right instead (next to the system items); once the user
+        // ⌘-drags it, macOS saves the new spot under the same name and it stays there.
+        let autosave = "ClaudeTeamHop"
+        let positionKey = "NSStatusItem Preferred Position \(autosave)"
+        if UserDefaults.standard.object(forKey: positionKey) == nil {
+            UserDefaults.standard.set(0, forKey: positionKey)
+        }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.autosaveName = autosave
         item.button?.image = NSImage(systemSymbolName: "person.2.circle", accessibilityDescription: "ClaudeTeamHop")
         item.button?.imagePosition = .imageLeading
         let menu = NSMenu()
@@ -105,10 +114,12 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateTitle() {
         if busy { item.button?.title = " 切换中…"; return }
-        if let p = pending { item.button?.title = " ⏳ \(p.team.name)"; return }
-        guard let u = snapshot?.currentUsage else { item.button?.title = " ClaudeTeamHop"; return }
+        let cfg = Config.load()
+        if let p = pending { item.button?.title = " ⏳ \(cfg.shortName(p.team.name))"; return }
+        guard let u = snapshot?.currentUsage else { item.button?.title = ""; return }
         func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))" } ?? "–" }
-        item.button?.title = " \(String(u.name.prefix(16))) \(pct(u.fiveHour))%·\(pct(u.sevenDay))%"
+        item.button?.title = " \(cfg.shortName(u.name)) \(pct(u.fiveHour))%·\(pct(u.sevenDay))%"
+        item.button?.toolTip = "\(u.name)：5 小时 \(pct(u.fiveHour))%，本周 \(pct(u.sevenDay))%"
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
