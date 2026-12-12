@@ -16,6 +16,8 @@ enum Relay {
         /// Text that appears in the target's transcript once the message has really arrived.
         var marker: String
         var transcript: String?
+        /// Messages that were waiting in the session's queue when it was cut off, added to `message`.
+        var queued: Int?
     }
     struct Plan: Codable {
         var createdAt: String
@@ -73,15 +75,41 @@ enum Relay {
         return nil
     }
 
+    private static func tailText(_ path: String, bytes: UInt64 = 4_000_000) -> String? {
+        guard let h = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > bytes ? size - bytes : 0)
+        guard let data = try? h.readToEnd() else { return nil }
+        return String(decoding: data, as: UTF8.self)  // the cut may split a line; that line does not parse and is skipped
+    }
+
+    /// Messages the user sent while the session was busy that it never got to: the transcript
+    /// records each one entering the queue ("enqueue") and leaving it ("dequeue" / "remove").
+    /// A session cut off mid-turn loses its queue, so what is still in it has to be sent again.
+    /// Only entries from the last `window` before `at` count, so an old leftover is not resent.
+    static func queuedMessages(_ path: String?, at: Date, window: TimeInterval = 3600) -> [String] {
+        guard let path, let text = tailText(path) else { return [] }
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var pending: [String] = []
+        for line in text.split(separator: "\n") where line.contains("queue-operation") {
+            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+                  obj["type"] as? String == "queue-operation", let op = obj["operation"] as? String,
+                  let when = (obj["timestamp"] as? String).flatMap({ iso.date(from: $0) }),
+                  when >= at.addingTimeInterval(-window), when <= at.addingTimeInterval(5) else { continue }
+            switch op {
+            case "enqueue": pending.append((obj["content"] as? String) ?? "")
+            case "dequeue", "remove": if !pending.isEmpty { pending.removeFirst() }
+            default: pending.removeAll()
+            }
+        }
+        return pending
+    }
+
     /// True once `item.marker` shows up in a user entry near the end of its transcript
     /// (transcripts reach hundreds of MB, so only the tail is read).
     static func delivered(_ item: Item) -> Bool {
-        guard let path = item.transcript, let h = FileHandle(forReadingAtPath: path) else { return false }
-        defer { try? h.close() }
-        let size = (try? h.seekToEnd()) ?? 0
-        try? h.seek(toOffset: size > 4_000_000 ? size - 4_000_000 : 0)
-        guard let data = try? h.readToEnd() else { return false }
-        let text = String(decoding: data, as: UTF8.self)  // the cut may split a character; that line is ignored anyway
+        guard let path = item.transcript, let text = tailText(path) else { return false }
         return text.split(separator: "\n").contains { line in
             line.contains(item.marker) && !line.contains("\"type\":\"assistant\"")
         }
@@ -98,8 +126,9 @@ enum Relay {
         return missing
     }
 
+    /// `cutAt` is when the org change landed; sessions it cut off get their lost queue back.
     static func makePlan(to: Team, affected: [(id: String, reason: String)], limited: [String], fromName: String,
-                         relayID: String) -> Plan {
+                         relayID: String, cutAt: Date? = nil) -> Plan {
         var items: [Item] = []
         let marker = "接力编号 \(relayID)"
         let ordered = affected + limited.filter { id in !affected.contains { $0.id == id } }.map { (id: $0, reason: "limit") }
@@ -110,14 +139,29 @@ enum Relay {
                 guard let url = a["url"] as? String else { return nil }
                 return Artifact(url: url, title: (a["title"] as? String) ?? url, sourcePath: a["sourcePath"] as? String)
             }
-            items.append(Item(sessionId: id,
-                              title: (rec?["title"] as? String) ?? id,
+            let title = (rec?["title"] as? String) ?? id
+            let transcript = transcriptPath(rec)
+            var text = message(from: fromName, to: to.name, reason: reason, artifacts: arts)
+            let queued = reason == "limit" ? [] : (cutAt.map { queuedMessages(transcript, at: $0) } ?? [])
+            let readable = queued.filter { !$0.isEmpty }
+            if !queued.isEmpty {
+                Log.info("「\(title)」被打断时还有 \(queued.count) 条排队消息没处理" + (readable.count < queued.count ? "（其中 \(queued.count - readable.count) 条读不出原文）" : "") + "，附在继续消息里")
+                text += "\n\n另外，切换时你还有 \(queued.count) 条排队中的消息没来得及处理"
+                text += readable.isEmpty ? "，但原文读不出来，请提醒用户重发。" : "，原文附在下面，请一并处理；如果某条你其实已经处理过，就忽略它。"
+                if !readable.isEmpty && readable.count < queued.count { text += "还有 \(queued.count - readable.count) 条读不出原文，请提醒用户重发。" }
+                for (i, q) in readable.enumerated() {
+                    text += "\n\n—— 排队消息 \(i + 1) 开始 ——\n\(q)\n—— 排队消息 \(i + 1) 结束 ——"
+                }
+                text += "\n\n"
+            }
+            items.append(Item(sessionId: id, title: title,
                               cwd: (rec?["cwd"] as? String) ?? "",
                               reason: reason,
                               artifacts: arts,
-                              message: message(from: fromName, to: to.name, reason: reason, artifacts: arts) + "（\(marker)）",
+                              message: text + "（\(marker)）",
                               marker: marker,
-                              transcript: transcriptPath(rec)))
+                              transcript: transcript,
+                              queued: queued.isEmpty ? nil : queued.count))
         }
         return Plan(createdAt: Log.stamp(), from: fromName, to: to.name, sessions: items)
     }
@@ -125,9 +169,9 @@ enum Relay {
     enum Outcome: Equatable { case sent, draft, failed(String) }
 
     /// The session Desktop has in front, from its log.
-    static func focusedSession() -> String? {
-        for line in DesktopLog.lines(since: Date().addingTimeInterval(-86_400)).reversed() {
-            if let g = DesktopLog.groups(#"setFocusedSession: sessionId=(local_[0-9a-f-]+)"#, line) { return g[1] }
+    static func focusedSession(bytes: Int = 6_000_000) -> String? {
+        for line in DesktopLog.lines(since: Date().addingTimeInterval(-86_400), bytes: bytes).reversed() where line.contains("setFocusedSession") {
+            if let g = DesktopLog.groups(#"setFocusedSession: sessionId=(local_[0-9a-f-]+|null)"#, line) { return g[1] == "null" ? nil : g[1] }
         }
         return nil
     }
@@ -136,10 +180,11 @@ enum Relay {
     static func open(_ id: String, ax: AXUIElement) -> AXUIElement? {
         let t = Date()
         run("/usr/bin/open", ["claude://claude.ai/epitaxy/\(id)"], timeout: 15)
+        // Desktop logs the focus change; when the session is already in front it logs nothing new.
         let shown = waitFor(10, every: 0.5) {
             DesktopLog.lines(since: t.addingTimeInterval(-1)).contains { $0.contains("setFocusedSession: sessionId=\(id)") } ? true : nil
         }
-        guard shown != nil else { return nil }
+        guard shown != nil || focusedSession(bytes: 30_000_000) == id else { return nil }
         return waitFor(8, every: 0.5) {
             AX.first(in: AX.windows(ax)) { AX.role($0) == "AXTextArea" && AX.label($0) == "Prompt" }
         }

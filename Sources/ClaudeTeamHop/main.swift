@@ -16,6 +16,7 @@ watch every team's usage and move to the best one automatically.
   claudeteamhop chrome-probe          read the team menu of claude.ai in Chrome without switching
   claudeteamhop force-chrome <team>   fallback: restart Chrome with the extension set to <team>
   claudeteamhop relay-test            open a relay session with a harmless prompt and press Send
+  claudeteamhop relay-missed [--dry-run]  resend "continue" to sessions the last switch cut off that are still stopped
   claudeteamhop affected [since]      sessions a switch hurt since "yyyy-MM-dd HH:mm:ss"
 """
 
@@ -143,6 +144,24 @@ case "relay-test":
     writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-test-\(id).json"))
     print("transcript：\(plan.sessions.first?.transcript ?? "找不到")")
     print(Relay.deliver(plan))
+
+case "relay-missed":
+    // Runs the relay again for Desktop's latest org change: sessions it cut off that are still
+    // stopped (one that has moved on since no longer shows an open turn from before the change).
+    guard let last = DesktopLog.lastOrgChange() else { print("Desktop 的日志里没有切换记录"); exit(1) }
+    let to = cfg.team(uuid: last.to) ?? Team(name: cfg.name(of: last.to), orgUuid: last.to)
+    let hurt = Switcher.affected(since: last.at, cutAt: last.at, orgs: [last.from, last.to], logBytes: 30_000_000)
+    let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
+    let plan = Relay.makePlan(to: to, affected: hurt, limited: [], fromName: cfg.name(of: last.from),
+                              relayID: f.string(from: last.at) + "-补发", cutAt: last.at)
+    print("最近一次切换：\(Log.stamp(last.at)) \(cfg.name(of: last.from)) → \(to.name)")
+    for s in plan.sessions { print("  \(s.title)（\(s.reason)" + (s.queued.map { "，\($0) 条排队消息" } ?? "") + "）") }
+    if plan.sessions.isEmpty { print("没有还停着的会话"); exit(0) }
+    if args.contains("--dry-run") { exit(0) }
+    writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-\(f.string(from: last.at))-missed.json"))
+    let result = Relay.deliver(plan)
+    Log.info("补发接力（\(Log.stamp(last.at)) 那次切换）：\(result)")
+    print(result)
 
 case "affected", "interrupted":
     let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"

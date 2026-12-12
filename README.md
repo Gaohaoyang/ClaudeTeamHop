@@ -20,6 +20,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were
   stuck on a usage limit) get a message typed into their prompt box asking them to continue,
   restart local services and monitors, and check whether their artifacts need republishing.
+  A session counts as interrupted when its record still shows a turn that was open when the
+  switch landed. Messages you had sent it that were still waiting in its queue are lost with
+  the turn, so they are added to the "continue" message.
   It checks each message reached the session's transcript. (Messages sent from another
   session are not used: a session in a different permission mode holds or refuses them.)
 - Points out connectors the new team has not signed in yet and opens the connector page.
@@ -69,7 +72,8 @@ break it, and you should check that this kind of automation fits the terms of yo
 ## CLI
 
 `~/.local/bin/claudeteamhop help` lists the commands (`usage`, `connectors`, `switch <team>`,
-`sync-sessions <team>`, `relay-test <session>`, …).
+`sync-sessions <team>`, `relay-missed`, …). `relay-missed` sends the "continue" message again
+to sessions the last switch cut off that are still stopped (`--dry-run` only lists them).
 
 ## Files
 

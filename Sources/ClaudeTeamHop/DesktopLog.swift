@@ -67,11 +67,21 @@ enum DesktopLog {
         }
     }
 
-    /// Sessions the switch hurt, with why: "interrupted" (cut off mid-turn) or "tasks"
-    /// (its background tasks — monitors, polls, watchers — were stopped).
-    static func affectedSessions(since: Date) -> [(id: String, reason: String)] {
+    /// Desktop's latest org change: when it landed, and the orgs it went between.
+    static func lastOrgChange(bytes: Int = 30_000_000) -> (at: Date, from: String, to: String)? {
+        for line in tail(Paths.desktopLog, bytes: bytes).reversed() {
+            if let g = groups(orgChange, line), let t = date(line) { return (t, g[1], g[2]) }
+        }
+        return nil
+    }
+
+    /// Sessions the switch hurt, as far as Desktop's log says, with why: "interrupted" (cut off
+    /// mid-turn) or "tasks" (its background tasks — monitors, polls, watchers — were stopped).
+    /// The log does not name every session an org change cuts off mid-turn; `Sessions.openTurns`
+    /// finds those from the session records.
+    static func affectedSessions(since: Date, bytes: Int = 6_000_000) -> [(id: String, reason: String)] {
         var out: [(id: String, reason: String)] = []
-        for line in lines(since: since) {
+        for line in lines(since: since, bytes: bytes) {
             if let g = groups(#"(local_[0-9a-f-]+): torn down in mid-turn \(([a-z_]+)\)"#, line), g[2] != "archive" {
                 if let i = out.firstIndex(where: { $0.id == g[1] }) { out[i].reason = "interrupted" }
                 else { out.append((g[1], "interrupted")) }

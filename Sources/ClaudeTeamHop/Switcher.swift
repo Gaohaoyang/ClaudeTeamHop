@@ -31,6 +31,17 @@ struct SwitchReport: Codable {
 }
 
 enum Switcher {
+    /// Every session an org change hurt: the ones Desktop's log names, plus the ones whose
+    /// record still shows a turn that was open when the change landed.
+    static func affected(since: Date, cutAt: Date, orgs: [String], logBytes: Int = 6_000_000) -> [(id: String, reason: String)] {
+        var out = DesktopLog.affectedSessions(since: since, bytes: logBytes)
+        for id in Sessions.openTurns(orgs: orgs, at: cutAt.addingTimeInterval(1)) {
+            if let i = out.firstIndex(where: { $0.id == id }) { out[i].reason = "interrupted" }
+            else { out.append((id, "interrupted")) }
+        }
+        return out
+    }
+
     static func status(_ cfg: Config) -> String {
         let desktopOrg = DesktopLog.currentOrg()
         let ext = Chrome.extensionState(cfg)
@@ -185,10 +196,11 @@ enum Switcher {
         var planPath: String?
         if switched {
             Thread.sleep(forTimeInterval: 2)
-            affected = DesktopLog.affectedSessions(since: t0)
+            let cutAt = DesktopLog.lastOrgChange().map(\.at).flatMap { $0 >= t0.addingTimeInterval(-1) ? $0 : nil } ?? Date()
+            affected = Switcher.affected(since: t0, cutAt: cutAt, orgs: [fromOrg, team.orgUuid].compactMap { $0 })
             let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
             let plan = Relay.makePlan(to: team, affected: affected, limited: desktopOk ? limited : [], fromName: fromName,
-                                      relayID: f.string(from: t0))
+                                      relayID: f.string(from: t0), cutAt: cutAt)
             if !plan.sessions.isEmpty && options.relay && (cfg.relayEnabled ?? true) {
                 let file = Paths.logDir.appendingPathComponent("relay-\(f.string(from: t0)).json")
                 writeJSON(plan, to: file)

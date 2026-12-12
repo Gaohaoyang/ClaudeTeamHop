@@ -53,6 +53,31 @@ enum Sessions {
 
     static var root: URL { Paths.desktopData.appendingPathComponent("claude-code-sessions") }
 
+    /// Sessions whose turn was still open at `at`. Desktop keeps `turnOpenAt` in a session's
+    /// record only while a turn is running, and an org change stops the session without closing
+    /// the turn, so a record that still has it from before the change was cut off mid-turn.
+    /// (A turn opened after `at` is running in the new org and is left alone.)
+    static func openTurns(orgs: [String], at: Date) -> [String] {
+        let fm = FileManager.default
+        var found: [String] = []
+        for acct in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
+            for org in orgs {
+                let dir = root.appendingPathComponent(acct).appendingPathComponent(org)
+                for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasPrefix("local_") && name.hasSuffix(".json") {
+                    let url = dir.appendingPathComponent(name)
+                    // Only records touched lately can hold a turn that was open at the switch.
+                    guard modified(url) >= at.addingTimeInterval(-86_400),
+                          let rec = readJSON(url), let open = (rec["turnOpenAt"] as? NSNumber)?.doubleValue,
+                          (rec["isArchived"] as? Bool) != true else { continue }
+                    let opened = Date(timeIntervalSince1970: open / 1000)
+                    let id = String(name.dropLast(5))
+                    if opened <= at, opened >= at.addingTimeInterval(-86_400), !found.contains(id) { found.append(id) }
+                }
+            }
+        }
+        return found
+    }
+
     static func modified(_ url: URL) -> Date {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date) ?? .distantPast
     }
