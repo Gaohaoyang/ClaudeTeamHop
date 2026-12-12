@@ -1,7 +1,8 @@
 import Foundation
 
 /// A tiny Node script around classic-level, for reading and writing the Claude in Chrome
-/// extension's chrome.storage.local (a LevelDB folder).
+/// extension's chrome.storage.local (a LevelDB folder). The package is pinned and installed
+/// without running install scripts; it ships prebuilt binaries for macOS.
 enum Helper {
     static let script = #"""
     import { ClassicLevel } from 'classic-level';
@@ -33,7 +34,7 @@ enum Helper {
     }
     """#
 
-    static let packageJSON = #"{ "name": "claudeteamhop-helper", "private": true, "type": "module", "dependencies": { "classic-level": "^2.0.0" } }"#
+    static let packageJSON = #"{ "name": "claudeteamhop-helper", "private": true, "type": "module", "dependencies": { "classic-level": "2.0.0" } }"#
 
     static func nodePath(_ cfg: Config) -> String? {
         let fm = FileManager.default
@@ -67,7 +68,7 @@ enum Helper {
         if installed { return true }
         let npm = URL(fileURLWithPath: node).deletingLastPathComponent().appendingPathComponent("npm").path
         Log.info("安装 LevelDB 辅助脚本（npm install classic-level）…")
-        let r = run("/bin/zsh", ["-c", "cd \"\(Paths.helperDir.path)\" && PATH=\"\(URL(fileURLWithPath: node).deletingLastPathComponent().path):$PATH\" \"\(npm)\" install --no-audit --no-fund --omit=dev"], timeout: 300)
+        let r = run("/bin/zsh", ["-c", "cd \"\(Paths.helperDir.path)\" && PATH=\"\(URL(fileURLWithPath: node).deletingLastPathComponent().path):$PATH\" \"\(npm)\" install --no-audit --no-fund --omit=dev --ignore-scripts"], timeout: 300)
         if !r.ok { Log.info("npm install 失败：\(r.err.suffix(400))") }
         return installed
     }

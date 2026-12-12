@@ -85,7 +85,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func firePending() {
         guard let p = pending else { return }
         pending = nil
-        doSwitch(p.team, label: "自动切换（\(p.reason)）")
+        doSwitch(p.team, label: "自动切换（\(p.reason)）", trigger: "自动：\(p.reason)，到了切换阈值")
     }
 
     @objc private func cancelPending() {
@@ -96,10 +96,12 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateTitle()
     }
 
-    private func doSwitch(_ team: Team, label: String) {
+    private func doSwitch(_ team: Team, label: String, trigger: String) {
         let cfg = Config.load()
+        var options = SwitchOptions()
+        options.trigger = trigger
         background(label) {
-            let r = Switcher.run(to: team, cfg: cfg)
+            let r = Switcher.run(to: team, cfg: cfg, options: options)
             DispatchQueue.main.async { self.lastSwitchAt = Date() }
             if r.desktopOk && !r.chromeOk, let uuid = r.toOrg, r.chrome.contains("没跟上") || r.chrome.contains("没切成") {
                 Log.info("扩展没跟上，重启 Chrome 强制切换")
@@ -233,7 +235,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       ok: "切换") else { return }
         pendingTimer?.invalidate()
         pending = nil
-        doSwitch(team, label: "切换")
+        doSwitch(team, label: "切换", trigger: "手动：在菜单里点的")
     }
 
     @objc private func toggleAuto() {

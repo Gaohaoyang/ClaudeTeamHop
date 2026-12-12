@@ -14,6 +14,7 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   target team, because Desktop keeps a separate session list per team.
 - Switches automatically when the current team reaches 90% of its 5-hour limit or 95% of its
   weekly limit, after a 60-second notice that can be cancelled from the menu.
+  Turn it off with "到阈值自动切换" in the menu.
 - If the new team needs a fresh sign-in ("Sign in again to continue"), says so and waits up to
   10 minutes for it.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were
@@ -39,6 +40,31 @@ once (it restarts Chrome one time to turn on the extension's follow mode).
 
 On the first run it starts managing every team your account belongs to (the personal org is
 left out). Edit `teams` and `ignoredTeams` in the config to change that.
+
+## What it touches
+
+ClaudeTeamHop is unofficial and is not affiliated with Anthropic. It drives the apps' own
+menus through Accessibility and reads undocumented claude.ai endpoints, so an app update can
+break it, and you should check that this kind of automation fits the terms of your plan.
+
+- **Your claude.ai sign-in.** It reads the session cookie from Claude Desktop's cookie store,
+  decrypting it with the "Claude Safe Storage" item in your login keychain (macOS asks you
+  first). The cookie is kept in memory, sent only to `https://claude.ai/api/…` in read-only
+  requests (team list, usage, connector state), and never written to disk or to the log.
+- **Accessibility.** It presses the team menu in Claude Desktop and on claude.ai in Chrome,
+  confirms Desktop's "Switch organization" prompt, and types the "continue" message into the
+  prompt box of sessions a switch interrupted. It skips a prompt box that already holds text.
+- **Files it reads.** Claude Desktop's log and Code session records, Claude Code transcripts
+  (to confirm a message arrived) and the Claude in Chrome extension's storage.
+- **Files it writes.** Session records and archive indexes in the target team's folder, and,
+  only in the one-time setup or when you force Chrome to a team, the extension's saved team.
+  It copies what it overwrites to `~/Library/Application Support/ClaudeTeamHop/backups/` first.
+  The extension backup holds the extension's sign-in data: delete old backups you do not need.
+- **Network.** claude.ai only. The one-time setup also runs `npm install` for one pinned
+  package (`classic-level`, without install scripts) to read the extension's storage.
+- **The log** (`~/Library/Logs/ClaudeTeamHop/`) records team names, session titles and, for
+  every switch, what started it (automatic with the usage that triggered it, the menu, or the
+  command line).
 
 ## CLI
 

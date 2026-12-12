@@ -6,10 +6,13 @@ struct SwitchOptions {
     var restartFallback = false
     /// Restart Chrome and rewrite the extension's org when it does not follow.
     var forceChromeFallback = false
+    /// What started the switch; written to the log and the report.
+    var trigger = "命令行"
 }
 
 struct SwitchReport: Codable {
     var startedAt: String
+    var trigger: String?
     var from: String
     var to: String
     var toOrg: String?
@@ -66,7 +69,7 @@ enum Switcher {
         let t0 = Date()
         let fromOrg = DesktopLog.currentOrg()
         let fromName = cfg.name(of: fromOrg)
-        Log.info("开始切换：\(fromName) → \(team.name)")
+        Log.info("开始切换：\(fromName) → \(team.name)｜原因：\(options.trigger)")
         let limited = DesktopLog.limitBlockedSessions()
         var switched = false
         var sessionSync = "未同步"
@@ -231,8 +234,8 @@ enum Switcher {
         Log.info("Connector：\(connectors)")
 
         let secs = Int(Date().timeIntervalSince(t0))
-        let summary = (desktopOk && chromeOk ? "已切到 \(team.name)" : "切换未完成") + "｜会话：\(sessionSync)｜Desktop：\(desktop)｜Chrome：\(chrome)｜登录：\(signIn)｜接力：\(relay)｜Connector：\(connectors)"
-        let report = SwitchReport(startedAt: Log.stamp(t0), from: fromName, to: team.name, toOrg: team.orgUuid,
+        let summary = (desktopOk && chromeOk ? "已切到 \(team.name)" : "切换未完成") + "｜原因：\(options.trigger)｜会话：\(sessionSync)｜Desktop：\(desktop)｜Chrome：\(chrome)｜登录：\(signIn)｜接力：\(relay)｜Connector：\(connectors)"
+        let report = SwitchReport(startedAt: Log.stamp(t0), trigger: options.trigger, from: fromName, to: team.name, toOrg: team.orgUuid,
                                   desktop: desktop, desktopOk: desktopOk, chrome: chrome, chromeOk: chromeOk,
                                   affected: affected.map { "\($0.id) (\($0.reason))" }, limitBlocked: limited,
                                   relay: relay, relayPlan: planPath, connectors: connectors, sessionSync: sessionSync, seconds: secs, summary: summary)
