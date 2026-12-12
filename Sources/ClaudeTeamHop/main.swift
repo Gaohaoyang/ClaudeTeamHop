@@ -15,7 +15,8 @@ watch every team's usage and move to the best one automatically.
   claudeteamhop chrome <team>         only move claude.ai in Chrome (and so the extension)
   claudeteamhop chrome-probe          read the team menu of claude.ai in Chrome without switching
   claudeteamhop force-chrome <team>   fallback: restart Chrome with the extension set to <team>
-  claudeteamhop relay-test            open a relay session with a harmless prompt and press Send
+  claudeteamhop relay-test <session> [--dry-run]  send a session a harmless test message (--dry-run: print the real one)
+  claudeteamhop artifacts [--all]     published pages and the team each copy lives in
   claudeteamhop relay-missed [--dry-run]  resend "continue" to sessions the last switch cut off that are still stopped
   claudeteamhop affected [since]      sessions a switch hurt since "yyyy-MM-dd HH:mm:ss"
 """
@@ -138,12 +139,43 @@ case "relay-test":
     let cur = DesktopLog.currentOrg().map { cfg.name(of: $0) } ?? "当前 team"
     let here = cfg.team(uuid: DesktopLog.currentOrg() ?? "") ?? Team(name: cur, orgUuid: DesktopLog.currentOrg())
     var plan = Relay.makePlan(to: here, affected: [(id: args[1], reason: "tasks")], limited: [], fromName: cur, relayID: "test-\(id)")
+    // --dry-run: print the message a real switch would send this session, and send nothing.
+    if args.contains("--dry-run") { print(plan.sessions.first?.message ?? "这个会话已归档或找不到"); exit(0) }
     for i in plan.sessions.indices {
         plan.sessions[i].message = "【ClaudeTeamHop 接力测试】这是一条测试消息，不是真的切换了 team。请只回复“收到接力测试”，不要做其它事。（\(plan.sessions[i].marker)）"
     }
     writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-test-\(id).json"))
     print("transcript：\(plan.sessions.first?.transcript ?? "找不到")")
     print(Relay.deliver(plan))
+
+case "artifacts":
+    // artifacts [--all]            pages in use (or all) and the team each copy lives in
+    // artifacts advice <session>   what the relay would tell that session in the current team
+    // artifacts owner <url> <team> record by hand which team a page belongs to
+    if args.count > 3, args[1] == "owner" {
+        // The team by name, or its org id as Claude reports it (an "org_mismatch" error names the owner).
+        let isOrgId = args[3].count == 36 && args[3].filter({ $0 == "-" }).count == 4
+        guard let org = isOrgId ? args[3] : cfg.team(matching: args[3])?.orgUuid else { print("找不到 team。可选：\(cfg.names.joined(separator: " / "))"); exit(2) }
+        Artifacts.setOwner(url: args[2], org: org)
+        print("已记下：\(args[2]) 属于 \(cfg.name(of: org))")
+    } else if args.count > 2, args[1] == "advice" {
+        let all = Artifacts.pages()
+        let here = DesktopLog.currentOrg() ?? ""
+        let rec = Relay.sessionRecord(args[2], preferOrg: here)
+        let urls = ((rec?["publishedArtifacts"] as? [[String: Any]]) ?? []).compactMap { $0["url"] as? String }
+        print(Artifacts.advice(for: urls, in: here, pages: all, name: { cfg.name(of: $0) }))
+    } else {
+        let all = Artifacts.pages()
+        let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"
+        let groups = args.contains("--all") ? all.map { [$0] } : Artifacts.inUse(all)
+        print("登记了 \(all.count) 个页面，其中 \(all.filter { $0.owner != nil }.count) 个知道属于哪个 team。" + (args.contains("--all") ? "" : "下面是在用的 \(groups.count) 个（--all 看全部）："))
+        for g in groups {
+            print("「\(g[0].title)」")
+            let keys = g
+            let copies = all.filter { p in keys.contains { $0.url == p.url || ($0.sourcePath != nil && $0.sourcePath == p.sourcePath) || $0.title == p.title } }
+            for p in copies { print("    \(p.owner.map { cfg.name(of: $0) } ?? "不确定")｜\(f.string(from: p.updatedAt))｜\(p.url)") }
+        }
+    }
 
 case "relay-missed":
     // Runs the relay again for Desktop's latest org change: sessions it cut off that are still

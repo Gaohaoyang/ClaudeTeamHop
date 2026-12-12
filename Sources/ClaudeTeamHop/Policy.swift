@@ -23,8 +23,11 @@ struct Policy {
 
     /// Best team to move to: core connectors signed in first, then the most weekly headroom
     /// (weekly is the scarce budget), then 5-hour usage, then the earlier 5-hour reset.
-    func best(_ usages: [OrgUsage], current: String?, missing: [String: [String]]) -> OrgUsage? {
-        usages.filter { $0.orgUuid != current && eligible($0) }.min { a, b in
+    /// Among teams about as good as that one (same connectors, weekly within 10 points, 5-hour
+    /// within 15), the one that already holds more of the pages in use wins: sessions there can
+    /// go on updating their pages instead of publishing new copies.
+    func best(_ usages: [OrgUsage], current: String?, missing: [String: [String]], pagesHere: [String: Int] = [:]) -> OrgUsage? {
+        func better(_ a: OrgUsage, _ b: OrgUsage) -> Bool {
             let ma = missing[a.orgUuid]?.count ?? 0, mb = missing[b.orgUuid]?.count ?? 0
             if ma != mb { return ma < mb }
             let wa = a.sevenDay?.utilization ?? 0, wb = b.sevenDay?.utilization ?? 0
@@ -33,6 +36,15 @@ struct Policy {
             if abs(fa - fb) > 1 { return fa < fb }
             return (a.fiveHour?.resetsAt ?? .distantFuture) < (b.fiveHour?.resetsAt ?? .distantFuture)
         }
+        let candidates = usages.filter { $0.orgUuid != current && eligible($0) }.sorted(by: better)
+        guard let top = candidates.first else { return nil }
+        let close = candidates.filter { c in
+            (missing[c.orgUuid]?.count ?? 0) == (missing[top.orgUuid]?.count ?? 0)
+                && (c.sevenDay?.utilization ?? 0) <= (top.sevenDay?.utilization ?? 0) + 10
+                && (c.fiveHour?.utilization ?? 0) <= (top.fiveHour?.utilization ?? 0) + 15
+        }
+        let most = close.map { pagesHere[$0.orgUuid] ?? 0 }.max() ?? 0
+        return close.first { (pagesHere[$0.orgUuid] ?? 0) == most } ?? top
     }
 }
 
@@ -46,6 +58,9 @@ struct Snapshot {
     var blocked: [String: [String]]     // orgUuid → missing core connectors the org does not allow
     var next: OrgUsage?
     var leaveReason: String?
+    /// Pages the active sessions work on, and how many of them each org already holds.
+    var pagesInUse = 0
+    var pagesHere: [String: Int] = [:]
 
     var currentUsage: OrgUsage? { usages.first { $0.orgUuid == current } }
 
@@ -73,9 +88,11 @@ struct Snapshot {
         }
         let policy = cfg.policy
         let cu = usages.first { $0.orgUuid == current }
+        let pages = Artifacts.coverage(orgs: ids)
         return Snapshot(at: Date(), current: current, usages: usages, missing: missing, reconnect: reconnect, blocked: blocked,
-                        next: policy.best(usages, current: current, missing: missing),
-                        leaveReason: cu.flatMap { policy.leaveReason($0) })
+                        next: policy.best(usages, current: current, missing: missing, pagesHere: pages.have),
+                        leaveReason: cu.flatMap { policy.leaveReason($0) },
+                        pagesInUse: pages.total, pagesHere: pages.have)
     }
 
     /// "Google Drive（team 未开放）、Hex": marks the ones the user cannot connect themselves.
@@ -83,10 +100,16 @@ struct Snapshot {
         missing.map { (blocked ?? []).contains($0) ? "\($0)（team 未开放）" : $0 }.joined(separator: "、")
     }
 
+    /// "页面 3/5": of the 5 pages in use, 3 already have a copy in this org.
+    func pagesLabel(_ org: String) -> String? {
+        pagesInUse > 0 ? "页面 \(pagesHere[org] ?? 0)/\(pagesInUse)" : nil
+    }
+
     func describe(_ cfg: Config) -> String {
         var lines: [String] = []
         for u in usages {
             var l = (u.orgUuid == current ? "▶ " : u.orgUuid == next?.orgUuid ? "→ " : "  ") + u.name + "：" + u.line
+            if let p = pagesLabel(u.orgUuid) { l += "｜" + p }
             if let m = missing[u.orgUuid], !m.isEmpty { l += "｜缺 " + Snapshot.label(m, blocked: blocked[u.orgUuid]) }
             lines.append(l)
         }

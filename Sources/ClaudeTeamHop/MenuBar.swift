@@ -152,6 +152,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for team in cfg.teams {
             var title = team.name
             if let id = team.orgUuid, let u = usages[id] { title += "　" + u.line }
+            if let id = team.orgUuid, let p = snap?.pagesLabel(id) { title += "｜" + p }
             if let id = team.orgUuid, let m = snap?.missing[id], !m.isEmpty { title += "｜缺 " + Snapshot.label(m, blocked: snap?.blocked[id]) }
             if let id = team.orgUuid, id == snap?.next?.orgUuid { title = "→ " + title }
             let mi = NSMenuItem(title: title, action: #selector(switchClicked(_:)), keyEquivalent: "")

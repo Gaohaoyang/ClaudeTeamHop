@@ -67,6 +67,100 @@ enum DesktopLog {
         }
     }
 
+    // MARK: - Org changes with their real time
+
+    // Log lines carry wall-clock time with no zone, and the Mac may have moved to another time
+    // zone since they were written. A log file's last line was written when the file was last
+    // modified, so the difference between the two is how far that file's clock is from the
+    // clock now (its "skew"); a file that starts with one skew and ends with another holds the
+    // moment the clock changed.
+
+    private static func lastDate(in data: Data) -> Date? {
+        String(decoding: data.suffix(8192), as: UTF8.self).components(separatedBy: "\n").reversed().lazy.compactMap { date($0) }.first
+    }
+
+    /// How far the clock of the file's last lines is ahead of the clock now, to the quarter hour.
+    static func endSkew(_ url: URL) -> TimeInterval {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return 0 }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > 8192 ? size - 8192 : 0)
+        guard let last = lastDate(in: (try? h.readToEnd()) ?? Data()) else { return 0 }
+        return skew(last, fileModified: Sessions.modified(url))
+    }
+
+    private static func skew(_ last: Date, fileModified: Date) -> TimeInterval {
+        let s = (last.timeIntervalSince(fileModified) / 900).rounded() * 900
+        return abs(s) <= 26 * 3600 ? s : 0   // time zones are at most 26 hours apart; more means the file was touched later
+    }
+
+    /// Wall-clock seconds of the time stamp that starts at `i`, with no time zone applied
+    /// (only good for comparing one line with the next).
+    private static func wallSeconds(_ data: Data, at i: Data.Index) -> Double? {
+        guard data.endIndex - i >= 19 else { return nil }
+        func num(_ from: Int, _ count: Int) -> Int? {
+            var n = 0
+            for k in 0..<count {
+                let c = data[i + from + k]
+                guard c >= 48, c <= 57 else { return nil }
+                n = n * 10 + Int(c - 48)
+            }
+            return n
+        }
+        guard data[i + 4] == 45, data[i + 10] == 32, var y = num(0, 4), let m = num(5, 2), let d = num(8, 2),
+              let hh = num(11, 2), let mm = num(14, 2), let ss = num(17, 2) else { return nil }
+        if m <= 2 { y -= 1 }
+        let era = y / 400, yoe = y - era * 400
+        let doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1
+        let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return Double(days * 86_400 + hh * 3600 + mm * 60 + ss)
+    }
+
+    /// Where the wall clock changes inside a file: the line after the largest step backwards,
+    /// or failing that after the longest silence (a move east looks like one).
+    private static func clockChange(in data: Data) -> Data.Index {
+        let newline = UInt8(ascii: "\n")
+        var previous: Double?
+        var back = (step: -300.0, at: Optional<Data.Index>.none), gap = (step: 0.0, at: Optional<Data.Index>.none)
+        var i = data.startIndex
+        while i < data.endIndex {
+            if let w = wallSeconds(data, at: i) {
+                if let p = previous {
+                    if w - p < back.step { back = (w - p, i) }
+                    if w - p > gap.step { gap = (w - p, i) }
+                }
+                previous = w
+            }
+            guard let nl = data[i...].firstIndex(of: newline) else { break }
+            i = nl + 1
+        }
+        return back.at ?? gap.at ?? data.startIndex
+    }
+
+    /// The real time of a log file's first line, and every org change in it with its real time.
+    /// `startSkew` is the skew the file begins with: the end skew of the file before it.
+    /// Searches the bytes instead of parsing each line: the files hold tens of MB.
+    static func orgChanges(in url: URL, startSkew: TimeInterval? = nil) -> (first: Date?, changes: [(at: Date, from: String, to: String)]) {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return (nil, []) }
+        let end = lastDate(in: data).map { skew($0, fileModified: Sessions.modified(url)) } ?? 0
+        let start = startSkew ?? end
+        let change = start == end ? data.startIndex : clockChange(in: data)
+        let first = String(decoding: data.prefix(4096), as: UTF8.self).components(separatedBy: "\n").lazy.compactMap { date($0) }.first
+        let needle = Data("[LocalSessionManager] Org changed from".utf8), newline = UInt8(ascii: "\n")
+        var out: [(at: Date, from: String, to: String)] = []
+        var from = data.startIndex
+        while from < data.endIndex, let hit = data.range(of: needle, in: from..<data.endIndex) {
+            let lineStart = data[..<hit.lowerBound].lastIndex(of: newline).map { $0 + 1 } ?? data.startIndex
+            let lineEnd = data[hit.upperBound...].firstIndex(of: newline) ?? data.endIndex
+            let line = String(decoding: data[lineStart..<lineEnd], as: UTF8.self)
+            if let g = groups(orgChange, line), let t = date(line) {
+                out.append((t.addingTimeInterval(-(lineStart < change ? start : end)), g[1], g[2]))
+            }
+            from = lineEnd
+        }
+        return (first?.addingTimeInterval(-start), out)
+    }
+
     /// Desktop's latest org change: when it landed, and the orgs it went between.
     static func lastOrgChange(bytes: Int = 30_000_000) -> (at: Date, from: String, to: String)? {
         for line in tail(Paths.desktopLog, bytes: bytes).reversed() {

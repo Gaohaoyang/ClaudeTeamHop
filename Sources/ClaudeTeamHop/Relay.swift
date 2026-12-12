@@ -43,7 +43,8 @@ enum Relay {
         return nil
     }
 
-    static func message(from: String, to: String, reason: String, artifacts: [Artifact]) -> String {
+    /// `pages` is what the session should do about the pages it published (`Artifacts.advice`).
+    static func message(from: String, to: String, reason: String, pages: String) -> String {
         let why: String
         switch reason {
         case "limit": why = "你之前因为额度用完停下了，现在换到了有额度的 team"
@@ -52,15 +53,7 @@ enum Relay {
         }
         var text = "【Team 切换】刚刚从 \(from) 切到了 \(to)，\(why)。请沿着刚才的内容继续。"
         text += "你之前在后台跑的东西都随切换停掉了：本地服务（dev server、预览服务器等）请重新启动，监控、轮询、/loop、定时检查请按原来的设置重新打开。\n"
-        if artifacts.isEmpty {
-            text += "本会话没有发布过 artifact，不用迁移。"
-        } else {
-            let list = artifacts.map { a in "「\(a.title)」\(a.url)" + (a.sourcePath.map { "（源文件 \($0)）" } ?? "") }
-            text += "另外检查本会话发布过的 artifact 要不要在当前 team 里重新创建：\(list.joined(separator: "；"))。"
-            text += "在 \(from) 发布的 artifact 到了 \(to) 只能看、不能改：接下来还要更新的，用本地源文件在当前 team 重新发布"
-            text += "（如果当前 team 里已有你迁过来的副本，就更新那一份，不要重复建），并把新链接换到引用它的地方（任务单、文档、PR 描述等）；"
-            text += "已经定稿、不再修改的不用动。最后用一句话说明迁了哪些。"
-        }
+        text += pages
         return text
     }
 
@@ -130,6 +123,8 @@ enum Relay {
     static func makePlan(to: Team, affected: [(id: String, reason: String)], limited: [String], fromName: String,
                          relayID: String, cutAt: Date? = nil) -> Plan {
         var items: [Item] = []
+        let cfg = Config.load()
+        lazy var pages = Artifacts.pages()
         let marker = "接力编号 \(relayID)"
         let ordered = affected + limited.filter { id in !affected.contains { $0.id == id } }.map { (id: $0, reason: "limit") }
         for (id, reason) in ordered {
@@ -141,7 +136,9 @@ enum Relay {
             }
             let title = (rec?["title"] as? String) ?? id
             let transcript = transcriptPath(rec)
-            var text = message(from: fromName, to: to.name, reason: reason, artifacts: arts)
+            let advice = arts.isEmpty ? "本会话没有发布过页面（artifact），不用处理。"
+                : Artifacts.advice(for: arts.map(\.url), in: to.orgUuid ?? "", pages: pages, name: { cfg.name(of: $0) })
+            var text = message(from: fromName, to: to.name, reason: reason, pages: advice)
             let queued = reason == "limit" ? [] : (cutAt.map { queuedMessages(transcript, at: $0) } ?? [])
             let readable = queued.filter { !$0.isEmpty }
             if !queued.isEmpty {

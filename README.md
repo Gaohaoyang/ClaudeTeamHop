@@ -23,7 +23,14 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   A session counts as interrupted when its record still shows a turn that was open when the
   switch landed. Messages you had sent it that were still waiting in its queue are lost with
   the turn, so they are added to the "continue" message.
-  It checks each message reached the session's transcript. (Messages sent from another
+  It checks each message reached the session's transcript.
+- **Pages (artifacts) across teams.** A page belongs to the team it was published in; from
+  another team it cannot be read, changed or commented on. ClaudeTeamHop keeps a list of the
+  pages your sessions published and the team each one lives in (the team Desktop was on when
+  the page was last published). The "continue" message uses it: for each of the session's
+  pages it says whether the page is in this team, has a copy here to update, or should only be
+  published again when it needs a change. When two teams are about as good to move to, the one
+  that already holds more of the pages in use is picked. `claudeteamhop artifacts` shows the list. (Messages sent from another
   session are not used: a session in a different permission mode holds or refuses them.)
 - Points out connectors the new team has not signed in yet and opens the connector page.
 
@@ -63,6 +70,8 @@ break it, and you should check that this kind of automation fits the terms of yo
   only in the one-time setup or when you force Chrome to a team, the extension's saved team.
   It copies what it overwrites to `~/Library/Application Support/ClaudeTeamHop/backups/` first.
   The extension backup holds the extension's sign-in data: delete old backups you do not need.
+  It also keeps `~/Library/Application Support/ClaudeTeamHop/artifacts.json`: the addresses of
+  the pages your sessions published, the team each belongs to, and when Desktop changed team.
 - **Network.** claude.ai only. The one-time setup also runs `npm install` for one pinned
   package (`classic-level`, without install scripts) to read the extension's storage.
 - **The log** (`~/Library/Logs/ClaudeTeamHop/`) records team names, session titles and, for
