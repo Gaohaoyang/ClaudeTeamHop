@@ -33,9 +33,9 @@ struct SwitchReport: Codable {
 enum Switcher {
     /// Every session an org change hurt: the ones Desktop's log names, plus the ones whose
     /// record still shows a turn that was open when the change landed.
-    static func affected(since: Date, cutAt: Date, orgs: [String], logBytes: Int = 6_000_000) -> [(id: String, reason: String)] {
+    static func affected(since: Date, cutAt: Date, from: String?, to: String?, logBytes: Int = 6_000_000) -> [(id: String, reason: String)] {
         var out = DesktopLog.affectedSessions(since: since, bytes: logBytes)
-        for id in Sessions.openTurns(orgs: orgs, at: cutAt.addingTimeInterval(1)) {
+        for id in Sessions.openTurns(from: from, to: to, at: cutAt.addingTimeInterval(1)) {
             if let i = out.firstIndex(where: { $0.id == id }) { out[i].reason = "interrupted" }
             else { out.append((id, "interrupted")) }
         }
@@ -197,7 +197,7 @@ enum Switcher {
         if switched {
             Thread.sleep(forTimeInterval: 2)
             let cutAt = DesktopLog.lastOrgChange().map(\.at).flatMap { $0 >= t0.addingTimeInterval(-1) ? $0 : nil } ?? Date()
-            affected = Switcher.affected(since: t0, cutAt: cutAt, orgs: [fromOrg, team.orgUuid].compactMap { $0 })
+            affected = Switcher.affected(since: t0, cutAt: cutAt, from: fromOrg, to: team.orgUuid)
             let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
             let plan = Relay.makePlan(to: team, affected: affected, limited: desktopOk ? limited : [], fromName: fromName,
                                       relayID: f.string(from: t0), cutAt: cutAt)

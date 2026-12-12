@@ -150,7 +150,7 @@ case "relay-missed":
     // stopped (one that has moved on since no longer shows an open turn from before the change).
     guard let last = DesktopLog.lastOrgChange() else { print("Desktop 的日志里没有切换记录"); exit(1) }
     let to = cfg.team(uuid: last.to) ?? Team(name: cfg.name(of: last.to), orgUuid: last.to)
-    let hurt = Switcher.affected(since: last.at, cutAt: last.at, orgs: [last.from, last.to], logBytes: 30_000_000)
+    let hurt = Switcher.affected(since: last.at, cutAt: last.at, from: last.from, to: last.to, logBytes: 30_000_000)
     let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
     let plan = Relay.makePlan(to: to, affected: hurt, limited: [], fromName: cfg.name(of: last.from),
                               relayID: f.string(from: last.at) + "-补发", cutAt: last.at)

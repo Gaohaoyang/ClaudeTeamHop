@@ -53,29 +53,36 @@ enum Sessions {
 
     static var root: URL { Paths.desktopData.appendingPathComponent("claude-code-sessions") }
 
-    /// Sessions whose turn was still open at `at`. Desktop keeps `turnOpenAt` in a session's
-    /// record only while a turn is running, and an org change stops the session without closing
-    /// the turn, so a record that still has it from before the change was cut off mid-turn.
-    /// (A turn opened after `at` is running in the new org and is left alone.)
-    static func openTurns(orgs: [String], at: Date) -> [String] {
+    /// Sessions whose turn was still open when an org change landed at `at` and that have not
+    /// run since. Desktop keeps `turnOpenAt` in a session's record only while a turn is running,
+    /// and an org change stops the session without closing the turn. The record in the org
+    /// Desktop left is not written again, so whether a session has moved on is read from its
+    /// record in the org Desktop went to: a message or a turn after `at` means it runs again.
+    static func openTurns(from: String?, to: String?, at: Date) -> [String] {
         let fm = FileManager.default
-        var found: [String] = []
+        func time(_ rec: [String: Any], _ key: String) -> Date? {
+            (rec[key] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        }
+        var cut: [String] = [], movedOn = Set<String>()
         for acct in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
-            for org in orgs {
+            for org in [from, to].compactMap({ $0 }) {
                 let dir = root.appendingPathComponent(acct).appendingPathComponent(org)
                 for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasPrefix("local_") && name.hasSuffix(".json") {
                     let url = dir.appendingPathComponent(name)
                     // Only records touched lately can hold a turn that was open at the switch.
-                    guard modified(url) >= at.addingTimeInterval(-86_400),
-                          let rec = readJSON(url), let open = (rec["turnOpenAt"] as? NSNumber)?.doubleValue,
+                    guard modified(url) >= at.addingTimeInterval(-86_400), let rec = readJSON(url),
                           (rec["isArchived"] as? Bool) != true else { continue }
-                    let opened = Date(timeIntervalSince1970: open / 1000)
                     let id = String(name.dropLast(5))
-                    if opened <= at, opened >= at.addingTimeInterval(-86_400), !found.contains(id) { found.append(id) }
+                    if org == to, ["turnOpenAt", "latestUserFrameAt", "lastTurnEdgeAt"].contains(where: { (time(rec, $0) ?? .distantPast) > at }) {
+                        movedOn.insert(id)
+                    }
+                    if let opened = time(rec, "turnOpenAt"), opened <= at, opened >= at.addingTimeInterval(-86_400), !cut.contains(id) {
+                        cut.append(id)
+                    }
                 }
             }
         }
-        return found
+        return cut.filter { !movedOn.contains($0) }
     }
 
     static func modified(_ url: URL) -> Date {
