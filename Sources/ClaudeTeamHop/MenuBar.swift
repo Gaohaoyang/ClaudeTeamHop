@@ -23,6 +23,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var running: [Sessions.Running] = []
         /// Those of them kept only because nothing showed their turn had ended.
         var quiet: Set<String> = []
+        /// Set when what is due is a free limit reset of the current team (`team`), not a switch.
+        var reset: ResetGrant?
     }
     private var pending: Pending?
     private var checking = false
@@ -31,6 +33,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastSwitchAt: Date?
     private var snoozeUntil: Date?
     private var lastNoTargetNotice: Date?
+    private var resetting = false
+    /// Teams whose free reset was tried without success, and until when it is left alone.
+    private var resetHold: [String: Date] = [:]
 
     static let cooldown: TimeInterval = 20 * 60
     static let grace: TimeInterval = 60
@@ -39,6 +44,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.echo = false
+        if Reset.rehearsal { Log.info("演练模式：不发重置请求，不切 team") }
         // New menu bar items start at the far left, which is the first place the notch hides on a
         // crowded menu bar. Start at the right instead (next to the system items); once the user
         // ⌘-drags it, macOS saves the new spot under the same name and it stays there.
@@ -89,17 +95,48 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard cfg.autoSwitch ?? true, !busy, pending == nil, let snap = snapshot, let reason = snap.leaveReason else { return }
         if let t = lastSwitchAt, Date().timeIntervalSince(t) < Self.cooldown { return }
         if let s = snoozeUntil, Date() < s { return }
+        // A free reset of this team would interrupt no session and move nothing. Using it
+        // automatically is off unless the config turns it on; without that, the notice says
+        // that there is one, and using it by hand in time calls the switch off.
+        var noReset = "", hint = ""
+        if let org = snap.current, let u = snap.currentUsage, u.error == nil, let here = cfg.team(uuid: org) {
+            if !(cfg.useFreeReset ?? false) {
+                if case .use(_, let five, let weekly) = cfg.policy.resetVerdict(u) {
+                    hint = "\(here.name) 还有免费重置：在 Claude 的 Settings → Usage 点 Reset for free（预计重置后 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%），就不用切 team"
+                }
+            } else if let hold = resetHold[org], Date() < hold {
+                noReset = "；不用免费重置：这个 team 刚用过或刚试过"
+            } else {
+                switch cfg.policy.resetVerdict(u) {
+                case .use(let grant, let five, let weekly):
+                    var p = Pending(team: here, fireAt: Date().addingTimeInterval(Self.grace), reason: reason, from: org, usage: u)
+                    p.reset = grant
+                    pending = p
+                    let plan = "\(Int(Self.grace)) 秒后用掉它的一次免费重置（预计重置后 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%），不切 team"
+                    Log.info("到切换阈值：\(here.name) \(reason)，\(plan)")
+                    notify("ClaudeTeamHop · 即将用免费重置", "\(here.name) \(reason)，\(plan)，会话不受影响。要取消，点菜单栏的 ClaudeTeamHop。")
+                    armPending(after: Self.grace)
+                    updateTitle()
+                    return
+                case .skip(let why):
+                    noReset = "；不用免费重置：\(why)"
+                }
+            }
+        }
         guard let next = snap.next, let team = cfg.team(uuid: next.orgUuid) else {
             if lastNoTargetNotice.map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
-                notify("ClaudeTeamHop", "\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切")
+                Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切\(noReset)" + (hint.isEmpty ? "" : "；\(hint)"))
+                notify("ClaudeTeamHop", "\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切" + (hint.isEmpty ? "" : "。\(hint)"))
                 lastNoTargetNotice = Date()
             }
             return
         }
         pending = Pending(team: team, fireAt: Date().addingTimeInterval(Self.grace), reason: reason, from: snap.current, usage: snap.currentUsage)
         let wait = cfg.policy.idleWaitMax > 0 ? "；有会话在跑就等它这一轮跑完（最多 \(mmss(cfg.policy.idleWaitMax))）" : ""
-        Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，\(Int(Self.grace)) 秒后自动切到 \(team.name)\(wait)")
+        Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，\(Int(Self.grace)) 秒后自动切到 \(team.name)\(wait)\(noReset)" + (hint.isEmpty ? "" : "；\(hint)"))
         notify("ClaudeTeamHop · 即将自动切换", "\(cfg.name(of: snap.current)) \(reason)，\(Int(Self.grace)) 秒后切到 \(team.name)\(wait)。Desktop 里没发出的草稿会被删掉，要取消，点菜单栏的 ClaudeTeamHop。")
+        // Its own notice, so that it is not lost at the end of a long one.
+        if !hint.isEmpty { notify("ClaudeTeamHop · 可以不切：用免费重置", "\(hint)。用量降下来后，这次切换会自己取消。") }
         armPending(after: Self.grace)
         updateTitle()
     }
@@ -114,6 +151,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func firePending() {
         guard let p = pending, !checking else { return }
         if busy { armPending(after: Self.recheck); return }
+        if p.reset != nil { fireReset(p); return }
         checking = true
         let p0 = p.id
         // The regular poll may have read the usage more recently than this switch did.
@@ -123,8 +161,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let cfg = Config.load()
             let now = Sessions.runningNow(previous: p.running)
             var usage = known
-            // Usage keeps climbing while the switch waits: read the current team's again each minute.
-            if p.waitingSince != nil, let org = now.org, Date().timeIntervalSince(usage?.fetchedAt ?? .distantPast) >= 60 {
+            // The usage moves while the notice runs and while the switch waits (it climbs, or a
+            // limit reset empties it): read the current team's again once the reading is a minute old.
+            if let org = now.org, Date().timeIntervalSince(usage?.fetchedAt ?? .distantPast) >= 60 {
                 let fresh = Usage.usage(orgUuid: org, name: cfg.name(of: org))
                 if fresh.error == nil { usage = fresh }
             }
@@ -175,6 +214,46 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// The notice is over: use the team's free reset. If that does not work out, the reset is
+    /// left alone for a while and the next look starts a switch as before.
+    private func fireReset(_ p: Pending) {
+        pending = nil
+        busy = true
+        resetting = true
+        updateTitle()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let cfg = Config.load()
+            let report: Reset.Report
+            if let from = p.from, let org = Reset.rehearseAs ?? DesktopLog.currentOrg(), org == from {
+                report = Reset.run(org: from, name: p.team.name, policy: cfg.policy)
+            } else {
+                report = Reset.Report(outcome: .notNeeded, text: "Desktop 已经不在 \(p.team.name) 了，这次免费重置取消")
+            }
+            Log.info(report.text)
+            DispatchQueue.main.async {
+                self.busy = false
+                self.resetting = false
+                self.lastStatus = report.text
+                // Whatever came of it, this team's reset is not tried again for a while: if the
+                // usage is still over the threshold, the next look switches team.
+                if report.outcome != .notNeeded, let from = p.from { self.resetHold[from] = Date().addingTimeInterval(30 * 60) }
+                switch report.outcome {
+                case .done:
+                    notify("ClaudeTeamHop · 已用免费重置", String(report.text.prefix(220)))
+                case .notNeeded:
+                    break
+                case .notUsed, .failed:
+                    notify("ClaudeTeamHop · 免费重置没成", String(report.text.prefix(180)) + "。改为按原来的方式切 team。")
+                case .rehearsed:
+                    // A rehearsal must not go on to switch either.
+                    self.snoozeUntil = Date().addingTimeInterval(30 * 60)
+                }
+                self.updateTitle()
+                self.refresh()
+            }
+        }
+    }
+
     /// Ends a pending switch that no longer applies (no snooze: the next poll may start another).
     private func dropPending(_ status: String) {
         pendingTimer?.invalidate()
@@ -186,9 +265,10 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func cancelPending() {
         pendingTimer?.invalidate()
+        let wasReset = pending?.reset != nil
         pending = nil
         snoozeUntil = Date().addingTimeInterval(30 * 60)
-        lastStatus = "已取消自动切换，30 分钟内不再自动切"
+        lastStatus = wasReset ? "已取消这次免费重置，30 分钟内不再自动重置或切换" : "已取消自动切换，30 分钟内不再自动切"
         Log.info(lastStatus)
         updateTitle()
     }
@@ -202,6 +282,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func doSwitch(_ team: Team, label: String, trigger: String) {
+        if Reset.rehearsal {
+            lastStatus = "演练，没有真的切 team：本来会切到 \(team.name)（\(trigger)）"
+            Log.info(lastStatus)
+            return
+        }
         let cfg = Config.load()
         var options = SwitchOptions()
         options.trigger = trigger
@@ -220,9 +305,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: menu
 
     private func updateTitle() {
-        if busy { item.button?.title = " 切换中…"; return }
+        if busy { item.button?.title = resetting ? " 重置中…" : " 切换中…"; return }
         let cfg = Config.load()
-        if let p = pending { item.button?.title = " ⏳ \(cfg.shortName(p.team.name))"; return }
+        if let p = pending { item.button?.title = p.reset != nil ? " ⏳ 重置" : " ⏳ \(cfg.shortName(p.team.name))"; return }
         guard let u = snapshot?.currentUsage else { item.button?.title = ""; return }
         func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))" } ?? "–" }
         item.button?.title = " \(cfg.shortName(u.name)) \(pct(u.fiveHour))%·\(pct(u.sevenDay))%"
@@ -244,15 +329,17 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         } else if let p = pending {
             let left = max(0, Int(p.fireAt.timeIntervalSinceNow))
-            let mi = NSMenuItem(title: "⏳ \(left) 秒后自动切到 \(p.team.name)（\(p.reason)）— 点此取消", action: #selector(cancelPending), keyEquivalent: "")
+            let what = p.reset != nil ? "用掉 \(p.team.name) 的一次免费重置，不切 team" : "自动切到 \(p.team.name)"
+            let mi = NSMenuItem(title: "⏳ \(left) 秒后\(what)（\(p.reason)）— 点此取消", action: #selector(cancelPending), keyEquivalent: "")
             mi.target = self
             menu.addItem(mi)
             menu.addItem(.separator())
         }
-        info(menu, busy ? "正在切换，请稍候…" : "当前：\(cfg.name(of: current))" + (snap?.currentUsage.map { "　" + $0.line } ?? ""))
+        info(menu, busy ? (resetting ? "正在用免费重置，请稍候…" : "正在切换，请稍候…") : "当前：\(cfg.name(of: current))" + (snap?.currentUsage.map { "　" + $0.line } ?? ""))
         if let snap {
             info(menu, "下一个：" + (snap.next.map { "\($0.name)（\($0.line)）" } ?? "没有符合条件的 team"))
             if let r = snap.leaveReason { info(menu, "当前 team 已到阈值：\(r)") }
+            if let u = snap.currentUsage, u.error == nil { info(menu, "到阈值时：" + Snapshot.atThreshold(u, next: snap.next, cfg)) }
             info(menu, "用量更新于 \(Log.stamp(snap.at).suffix(8))")
         } else {
             info(menu, refreshing ? "正在读取用量…" : "还没有用量数据")

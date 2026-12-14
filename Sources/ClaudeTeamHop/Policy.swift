@@ -93,7 +93,7 @@ struct Snapshot {
     var currentUsage: OrgUsage? { usages.first { $0.orgUuid == current } }
 
     static func take(_ cfg: inout Config) -> Snapshot {
-        let current = DesktopLog.currentOrg()
+        let current = Reset.rehearseAs ?? DesktopLog.currentOrg()
         let usages = Usage.all(&cfg)
         var states: [String: [ConnectorState]] = [:]
         let lock = NSLock()
@@ -128,6 +128,19 @@ struct Snapshot {
         missing.map { (blocked ?? []).contains($0) ? "\($0)（team 未开放）" : $0 }.joined(separator: "、")
     }
 
+    /// What the current team's turn at the switch threshold would be: its free reset, or a switch.
+    static func atThreshold(_ u: OrgUsage, next: OrgUsage?, _ cfg: Config) -> String {
+        let leave = next.map { "切到 \($0.name)" } ?? "没有符合条件的 team 可以切"
+        switch cfg.policy.resetVerdict(u) {
+        case .use(_, let five, let weekly):
+            let after = "预计重置后 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%"
+            return cfg.useFreeReset ?? false ? "先用 \(u.name) 的免费重置（\(after)），不切 team"
+                                             : leave + "；这个 team 还有免费重置，在 Claude 的 Settings → Usage 点 Reset for free 就不用切（\(after)）"
+        case .skip(let why):
+            return cfg.useFreeReset ?? false ? leave + "（不用免费重置：\(why)）" : leave
+        }
+    }
+
     /// "页面 3/5": of the 5 pages in use, 3 already have a copy in this org.
     func pagesLabel(_ org: String) -> String? {
         pagesInUse > 0 ? "页面 \(pagesHere[org] ?? 0)/\(pagesInUse)" : nil
@@ -143,6 +156,7 @@ struct Snapshot {
         }
         lines.append("下一个：" + (next?.name ?? "没有符合条件的 team"))
         if let r = leaveReason { lines.append("当前 team 该切了：\(r)") }
+        if let u = currentUsage, u.error == nil { lines.append("到阈值时：" + Snapshot.atThreshold(u, next: next, cfg)) }
         lines.append("规则：" + cfg.policy.summary)
         lines.append("等待：" + cfg.policy.waitSummary)
         return lines.joined(separator: "\n")

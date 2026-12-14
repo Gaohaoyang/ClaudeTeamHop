@@ -19,6 +19,7 @@ watch every team's usage and move to the best one automatically.
   claudeteamhop artifacts [--all]     published pages and the team each copy lives in
   claudeteamhop relay-missed [--dry-run]  resend "continue" to sessions the last switch cut off that are still stopped
   claudeteamhop running               sessions mid-turn right now (an automatic switch waits for these)
+  claudeteamhop reset-probe <team>    check the free-reset request against a team with no reset left (uses nothing up)
   claudeteamhop affected [since]      sessions a switch hurt since "yyyy-MM-dd HH:mm:ss"
 """
 
@@ -60,6 +61,7 @@ case "connectors":
 
 case "api-shape":
     // Debug: prints the JSON structure (keys and types, no values) of a claude.ai API path.
+    // A third argument names one top-level key to print in full.
     func shape(_ x: Any?, _ d: Int = 0) -> Any {
         if let o = x as? [String: Any] { return d > 3 ? "{…}" : o.mapValues { shape($0, d + 1) } }
         if let a = x as? [Any] { return a.isEmpty ? [] : [shape(a[0], d + 1), "×\(a.count)"] }
@@ -67,7 +69,11 @@ case "api-shape":
     }
     let (st, json) = Usage.get(args.count > 1 ? args[1] : "/organizations")
     print("HTTP \(st)")
-    if let data = try? JSONSerialization.data(withJSONObject: shape(json), options: [.prettyPrinted, .sortedKeys]) {
+    if args.count > 2 {
+        let value = (json as? [String: Any])?[args[2]] ?? NSNull()
+        let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed])
+        print(data.map { String(decoding: $0, as: UTF8.self) } ?? "null")
+    } else if let data = try? JSONSerialization.data(withJSONObject: shape(json), options: [.prettyPrinted, .sortedKeys]) {
         print(String(decoding: data, as: UTF8.self))
     }
 
@@ -211,6 +217,28 @@ case "running":
     }
     print("依据：\(now.evidence)")
     print(cfg.policy.waitSummary)
+
+case "reset-probe":
+    // Checks that the reset request reaches claude.ai and is understood, against a team that has
+    // no reset left: the server can only refuse it, so nothing is used up.
+    let t = team(cfg, Array(args.dropFirst()))
+    guard let org = t.orgUuid else { print("不知道 \(t.name) 的 org id"); exit(2) }
+    let (st, json) = Usage.get("/organizations/\(org)/usage?cedar_ember=1&skip_spend=1")
+    let offer = (json as? [String: Any])?["cedar_ember"] as? [String: Any]
+    let grants = (offer?["grants"] as? [[String: Any]]) ?? []
+    guard st == 200, let offer, let grant = grants.first?["id"] as? String else {
+        print("\(t.name)：读不到它的免费重置（HTTP \(st)），没有发请求"); exit(2)
+    }
+    // Strict on purpose: every grant must read exactly 0 left, and the server must name none to use next.
+    guard grants.allSatisfy({ ($0["resets_left"] as? NSNumber)?.intValue == 0 }), offer["next_grant_id"] is NSNull else {
+        print("\(t.name) 还有免费重置没用：不在它上面自检，免得真的用掉。换一个已经用完的 team。没有发请求"); exit(2)
+    }
+    let (status, answer) = Reset.post(org: org, grant: grant, requestId: UUID().uuidString.lowercased())
+    print("对 \(t.name)（重置已用完）发了一次重置请求：HTTP \(status)")
+    if let answer, let data = try? JSONSerialization.data(withJSONObject: answer, options: [.prettyPrinted, .sortedKeys]) {
+        print(String(decoding: data, as: UTF8.self))
+    }
+    print("解读：\(Reset.answer(status: status, json: answer))")
 
 case "affected", "interrupted":
     let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"

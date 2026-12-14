@@ -14,6 +14,8 @@ struct OrgUsage: Codable {
     var sevenDay: UsageWindow?
     var error: String?
     var fetchedAt: Date
+    /// The team's free limit resets, when its usage answer lists any.
+    var reset: ResetOffer? = nil
 
     /// The tighter of the two windows; what decides whether the org can take more work.
     var peak: Double { max(fiveHour?.utilization ?? 0, sevenDay?.utilization ?? 0) }
@@ -23,6 +25,7 @@ struct OrgUsage: Codable {
         func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))%" } ?? "–" }
         var s = "5h \(pct(fiveHour)) · 周 \(pct(sevenDay))"
         if let r = fiveHour?.resetsAt, (fiveHour?.utilization ?? 0) >= 50 { s += " · 5h \(Usage.untilText(r))后重置" }
+        if let left = reset?.left, left > 0 { s += " · 免费重置 \(left) 次" }
         return s
     }
 }
@@ -98,9 +101,20 @@ enum Usage {
 
     // MARK: claude.ai API
 
-    static func get(_ path: String) -> (Int, Any?) {
+    static func get(_ path: String) -> (Int, Any?) { request(path) }
+
+    static func post(_ path: String, body: Data, timeout: TimeInterval = 20) -> (Int, Any?) {
+        request(path, method: "POST", body: body, timeout: timeout)
+    }
+
+    private static func request(_ path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 20) -> (Int, Any?) {
         guard let s = session(), let url = URL(string: "https://claude.ai/api\(path)") else { return (-1, nil) }
-        var req = URLRequest(url: url, timeoutInterval: 20)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.httpMethod = method
+        if let body {
+            req.httpBody = body
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         req.setValue("sessionKey=\(s)", forHTTPHeaderField: "Cookie")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
@@ -108,15 +122,16 @@ enum Usage {
         req.setValue("web_claude_ai", forHTTPHeaderField: "anthropic-client-platform")
         let sem = DispatchSemaphore(value: 0)
         var status = -1
-        var body: Data?
-        URLSession.shared.dataTask(with: req) { data, resp, _ in
+        var data: Data?
+        URLSession.shared.dataTask(with: req) { d, resp, _ in
             status = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            body = data
+            data = d
             sem.signal()
         }.resume()
-        _ = sem.wait(timeout: .now() + 25)
-        if status == 401 || status == 403 { forgetSession() }
-        return (status, body.flatMap { try? JSONSerialization.jsonObject(with: $0) })
+        _ = sem.wait(timeout: .now() + timeout + 5)
+        // A refused reset is a 403 too, and says nothing about the sign-in.
+        if status == 401 || (status == 403 && method == "GET") { forgetSession() }
+        return (status, data.flatMap { try? JSONSerialization.jsonObject(with: $0) })
     }
 
     /// Every org the account belongs to, as (uuid, name, team). `team` is false for the
@@ -137,19 +152,25 @@ enum Usage {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
     }()
 
+    /// A time as claude.ai writes it, with or without fractions of a second.
+    static func date(_ any: Any?) -> Date? {
+        (any as? String).flatMap { iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
+    }
+
     private static func window(_ any: Any?) -> UsageWindow? {
         guard let d = any as? [String: Any], let u = (d["utilization"] as? NSNumber)?.doubleValue else { return nil }
-        let r = (d["resets_at"] as? String).flatMap { iso.date(from: $0) ?? ISO8601DateFormatter().date(from: $0) }
-        return UsageWindow(utilization: u, resetsAt: r)
+        return UsageWindow(utilization: u, resetsAt: date(d["resets_at"]))
     }
 
     static func usage(orgUuid: String, name: String) -> OrgUsage {
-        let (status, json) = get("/organizations/\(orgUuid)/usage")
+        // The same answer lists the team's free limit resets when asked for them.
+        var (status, json) = get("/organizations/\(orgUuid)/usage?cedar_ember=1&skip_spend=1")
+        if status != 200 { (status, json) = get("/organizations/\(orgUuid)/usage") }
         guard status == 200, let d = json as? [String: Any] else {
             return OrgUsage(orgUuid: orgUuid, name: name, error: "HTTP \(status)", fetchedAt: Date())
         }
         return OrgUsage(orgUuid: orgUuid, name: name, fiveHour: window(d["five_hour"]), sevenDay: window(d["seven_day"]),
-                        error: nil, fetchedAt: Date())
+                        error: nil, fetchedAt: Date(), reset: ResetOffer.parse(d))
     }
 
     /// Usage for every managed team (learns missing org ids from the org list first).

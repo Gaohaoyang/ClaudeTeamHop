@@ -30,6 +30,20 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   disconnects it, in which case the switch waits its full 10 minutes.
   The menu shows what it is waiting for and can switch at once or cancel. Set
   `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
+- Knows each team's free limit resets ("Reset for free" on claude.ai's usage page): `usage`
+  and the menu show how many are left. A reset empties the 5-hour window and gives back what
+  the model with its own weekly limit used of the week; it does not reset the whole week. When
+  the team that reached the threshold has a reset that would bring it back under the limits a
+  team must meet to be switched to, the notice says so: use it on claude.ai while the switch is
+  announced or waiting, and the switch calls itself off once the usage has dropped.
+  Using the reset automatically instead of switching (`useFreeReset: true` in the config) is
+  built but does not work yet: claude.ai refuses the reset request from this app
+  (`ineligible`, reason `surface`), after which the team is switched as before, a minute later
+  than without it. `reset-probe <team>` shows that answer by sending the request to a team with
+  no reset left, where nothing can be used up. A reset cannot be taken back: with
+  `TEAMHOP_RESET_REHEARSAL=1` in its environment the app goes through every step, sends no
+  reset request and switches no team (an org id instead of `1` rehearses as if Desktop were on
+  that team).
 - If the new team needs a fresh sign-in ("Sign in again to continue"), says so and waits up to
   10 minutes for it.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were

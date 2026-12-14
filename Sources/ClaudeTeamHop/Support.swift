@@ -71,6 +71,10 @@ struct Config: Codable {
     var idleWaitMinutes: Double?
     /// It stops waiting when the 5-hour or weekly usage reaches this percent (default 97).
     var noWaitAt: Double?
+    /// At the switch threshold, use the team's free limit reset first when it has one that
+    /// helps, and switch only without one. Off by default: claude.ai refuses the reset request
+    /// from this app, so for now the notice only says that a reset is there to use by hand.
+    var useFreeReset: Bool?
 
     var policy: Policy {
         Policy(fiveHourSwitchAt: fiveHourSwitchAt ?? 90, weeklySwitchAt: weeklySwitchAt ?? 95,
@@ -219,6 +223,7 @@ func mmss(_ seconds: TimeInterval) -> String {
 }
 
 func notify(_ title: String, _ body: String) {
+    let title = Reset.rehearsal ? "（演练）" + title : title
     func esc(_ s: String) -> String { s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") }
     run("/usr/bin/osascript", ["-e", "display notification \"\(esc(body))\" with title \"\(esc(title))\""], timeout: 10)
 }
