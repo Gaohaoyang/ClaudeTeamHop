@@ -205,6 +205,10 @@ case "running":
         print("\(cfg.name(of: now.org)) 里正在跑的会话（\(now.sessions.count) 个）：")
         for s in now.sessions { print("  「\(s.title)」这一轮已跑 \(mmss(Date().timeIntervalSince(s.since)))｜\(s.id)") }
     }
+    if !now.asking.isEmpty {
+        print("在等你确认或回答、不算在跑的会话（\(now.asking.count) 个）：")
+        for s in now.asking { print("  「\(s.title)」\(s.askText)，已等 \(mmss(Date().timeIntervalSince(s.askedAt ?? s.since)))｜\(s.id)") }
+    }
     print(cfg.policy.waitSummary)
 
 case "affected", "interrupted":

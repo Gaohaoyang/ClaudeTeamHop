@@ -141,6 +141,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 switch cfg.policy.idleVerdict(running: now.sessions.count, waited: waited, usage: usage) {
                 case .go(let note):
                     self.pending = nil
+                    if !now.asking.isEmpty {
+                        Log.info("不等这些会话，它们\(now.asking.count == 1 ? "" : "都")停在等你确认或回答上：" + now.asking.map { "「\($0.title)」\($0.askText)" }.joined(separator: "、"))
+                    }
                     self.doSwitch(p.team, label: "自动切换（\(p.reason)）",
                                   trigger: "自动：\(p.reason)，到了切换阈值" + (note.map { "；\($0)" } ?? ""))
                 case .wait:

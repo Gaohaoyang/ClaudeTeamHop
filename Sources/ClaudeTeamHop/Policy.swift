@@ -11,7 +11,7 @@ struct Policy {
     var noWaitAt: Double = 97
 
     var waitSummary: String {
-        idleWaitMax > 0 ? "自动切换时有会话在跑就先等它这一轮跑完，最多等 \(mmss(idleWaitMax))；用量到 \(Int(noWaitAt))% 就不再等"
+        idleWaitMax > 0 ? "自动切换时有会话在跑就先等它这一轮跑完，最多等 \(mmss(idleWaitMax))；用量到 \(Int(noWaitAt))% 就不再等；停在权限确认或提问上的会话不算在跑"
                         : "自动切换不等正在跑的会话"
     }
 

@@ -165,11 +165,39 @@ enum DesktopLog {
     static func lastOrgChange(bytes: Int = 30_000_000) -> (at: Date, from: String, to: String)? {
         // Newest file first: a busy day can rotate the latest change out of main.log.
         for f in files() {
-            for line in tail(f, bytes: bytes).reversed() {
+            for line in tail(f, bytes: bytes).reversed() where line.contains("Org changed") {
                 if let g = groups(orgChange, line), let t = date(line) { return (t, g[1], g[2]) }
             }
         }
         return nil
+    }
+
+    /// Sessions that have put a permission prompt or a question to the person and have had no
+    /// answer yet, with when they asked and for which tool. Desktop logs "Emitted tool
+    /// permission request <id> for <tool> in session <session>" when it shows one (a question
+    /// is a request for AskUserQuestion), and "Received permission response for <id>" or
+    /// "Permission request <id> … aborted" when it ends. Only requests made at or after
+    /// `since` count.
+    static func awaitingPerson(since: Date, files: [URL] = DesktopLog.files()) -> [String: (at: Date, tool: String)] {
+        // Newest file first, back to the one that starts before `since`; then read oldest first.
+        var chunks: [[String]] = []
+        for f in files {
+            let all = tail(f, bytes: 12_000_000)
+            chunks.insert(all.filter { $0.contains("ermission re") }, at: 0)
+            if let first = all.lazy.compactMap({ date($0) }).first, first < since { break }
+        }
+        var open: [String: (session: String, at: Date, tool: String)] = [:]
+        for line in chunks.joined() {
+            if let g = groups(#"Emitted tool permission request (\S+) for (\S+) in session (local_[0-9a-f-]+)"#, line) {
+                if let t = date(line), t >= since.addingTimeInterval(-2) { open[g[1]] = (g[3], t, g[2]) }
+            } else if let g = groups(#"Received permission response for ([^:\s]+)"#, line)
+                        ?? groups(#"Permission request (\S+) for \S+ aborted"#, line) {
+                open[g[1]] = nil
+            }
+        }
+        var out: [String: (at: Date, tool: String)] = [:]
+        for r in open.values where (out[r.session]?.at ?? .distantPast) < r.at { out[r.session] = (r.at, r.tool) }
+        return out
     }
 
     /// Sessions the switch hurt, as far as Desktop's log says, with why: "interrupted" (cut off

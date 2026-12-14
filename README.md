@@ -18,8 +18,10 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - An automatic switch waits for sessions that are in the middle of a turn: a switch cuts a
   running turn off, throws its work away and loses its queued messages. It looks again every
   15 seconds and switches once nothing is running, or after 10 minutes, or as soon as usage
-  reaches 97%, whichever comes first. The menu shows what it is waiting for and can switch at
-  once or cancel. Set `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
+  reaches 97%, whichever comes first. A session stopped at a permission prompt or a question
+  is not waited for: its turn stays open until you answer, and nothing is in flight in it.
+  The menu shows what it is waiting for and can switch at once or cancel. Set
+  `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
 - If the new team needs a fresh sign-in ("Sign in again to continue"), says so and waits up to
   10 minutes for it.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were
@@ -88,7 +90,8 @@ break it, and you should check that this kind of automation fits the terms of yo
 `~/.local/bin/claudeteamhop help` lists the commands (`usage`, `connectors`, `switch <team>`,
 `sync-sessions <team>`, `relay-missed`, …). `relay-missed` sends the "continue" message again
 to sessions the last switch cut off that are still stopped (`--dry-run` only lists them).
-`running` lists the sessions that are mid-turn right now, the ones an automatic switch waits for.
+`running` lists the sessions that are mid-turn right now, the ones an automatic switch waits
+for, and separately the ones that only wait for your approval or answer.
 
 `swift test` runs the unit tests.
 

@@ -89,6 +89,12 @@ enum Sessions {
         var id: String
         var title: String
         var since: Date
+        /// Set when the turn is stopped at a permission prompt or a question: when it asked, and the tool.
+        var askedAt: Date? = nil
+        var askedFor: String? = nil
+
+        /// "停在提问上" / "停在权限确认上（<tool>）".
+        var askText: String { askedFor == "AskUserQuestion" ? "停在提问上" : "停在权限确认上（\(askedFor ?? "?")）" }
     }
 
     /// Sessions with a turn running right now in `org`, the org Desktop is on, oldest turn first.
@@ -119,13 +125,36 @@ enum Sessions {
         return out.sorted { $0.since < $1.since }
     }
 
-    /// The org Desktop is on and the sessions running in it now. Nothing runs while Desktop is closed.
-    static func runningNow() -> (org: String?, sessions: [Running]) {
+    /// Splits sessions with an open turn into the ones that are working and the ones stopped at
+    /// a permission prompt or a question (`asks`, from `DesktopLog.awaitingPerson`). A stopped
+    /// turn stays open until the person answers, which can take hours, and nothing is in flight
+    /// in it, so it is not worth holding a switch for. The request has to come from the turn
+    /// that is open now: an unanswered one from an earlier turn died with that turn.
+    static func split(_ open: [Running], asks: [String: (at: Date, tool: String)]) -> (working: [Running], asking: [Running]) {
+        var working: [Running] = [], asking: [Running] = []
+        for var s in open {
+            if let a = asks[s.id], a.at >= s.since.addingTimeInterval(-2) {
+                s.askedAt = a.at
+                s.askedFor = a.tool
+                asking.append(s)
+            } else {
+                working.append(s)
+            }
+        }
+        return (working, asking)
+    }
+
+    /// The org Desktop is on, the sessions working in it now, and the ones with an open turn
+    /// that only wait for the person. Nothing runs while Desktop is closed.
+    static func runningNow() -> (org: String?, sessions: [Running], asking: [Running]) {
         let last = DesktopLog.lastOrgChange()
         let org = last?.to ?? DesktopLog.currentOrg()
-        guard let app = Desktop.app, let org else { return (org, []) }
+        guard let app = Desktop.app, let org else { return (org, [], []) }
         let floor = max(app.launchDate ?? .distantPast, last?.at ?? .distantPast)
-        return (org, running(in: org, after: floor))
+        let open = running(in: org, after: floor)
+        guard let oldest = open.map(\.since).min() else { return (org, [], []) }
+        let parts = split(open, asks: DesktopLog.awaitingPerson(since: oldest))
+        return (org, parts.working, parts.asking)
     }
 
     static func modified(_ url: URL) -> Date {
