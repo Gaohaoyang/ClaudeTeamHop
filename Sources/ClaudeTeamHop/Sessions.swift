@@ -85,6 +85,49 @@ enum Sessions {
         return cut.filter { !movedOn.contains($0) }
     }
 
+    struct Running {
+        var id: String
+        var title: String
+        var since: Date
+    }
+
+    /// Sessions with a turn running right now in `org`, the org Desktop is on, oldest turn first.
+    /// Desktop keeps `turnOpenAt` in a record while its turn runs, and leaves it there when the
+    /// turn is cut off by an org change or by Desktop quitting. A turn opened before `floor`
+    /// (the later of Desktop's start and its last org change) is such a leftover.
+    /// A session that only has background tasks running (monitors, polls) has no open turn and
+    /// is not listed: those never end on their own, so waiting for them would not help.
+    static func running(in org: String, after floor: Date, root: URL = Sessions.root) -> [Running] {
+        let fm = FileManager.default
+        let marker = Data("\"turnOpenAt\"".utf8)
+        var out: [Running] = []
+        for acct in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
+            let dir = root.appendingPathComponent(acct).appendingPathComponent(org)
+            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasPrefix("local_") && name.hasSuffix(".json") {
+                let url = dir.appendingPathComponent(name)
+                // Desktop writes the record when a turn opens, so one last written before `floor`
+                // cannot hold a live turn. Most records are skipped here without being parsed.
+                guard modified(url) > floor, let data = try? Data(contentsOf: url), data.range(of: marker) != nil,
+                      let rec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                      (rec["isArchived"] as? Bool) != true,
+                      let ms = (rec["turnOpenAt"] as? NSNumber)?.doubleValue else { continue }
+                let since = Date(timeIntervalSince1970: ms / 1000)
+                guard since > floor else { continue }
+                out.append(Running(id: String(name.dropLast(5)), title: (rec["title"] as? String) ?? "未命名会话", since: since))
+            }
+        }
+        return out.sorted { $0.since < $1.since }
+    }
+
+    /// The org Desktop is on and the sessions running in it now. Nothing runs while Desktop is closed.
+    static func runningNow() -> (org: String?, sessions: [Running]) {
+        let last = DesktopLog.lastOrgChange()
+        let org = last?.to ?? DesktopLog.currentOrg()
+        guard let app = Desktop.app, let org else { return (org, []) }
+        let floor = max(app.launchDate ?? .distantPast, last?.at ?? .distantPast)
+        return (org, running(in: org, after: floor))
+    }
+
     static func modified(_ url: URL) -> Date {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date) ?? .distantPast
     }

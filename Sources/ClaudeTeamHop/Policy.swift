@@ -5,6 +5,34 @@ struct Policy {
     var weeklySwitchAt: Double
     var targetFiveHourMax: Double
     var targetWeeklyMax: Double
+    /// How long an automatic switch that is due waits for running turns to end (0: no waiting).
+    var idleWaitMax: TimeInterval = 600
+    /// It stops waiting once either usage window reaches this percent.
+    var noWaitAt: Double = 97
+
+    var waitSummary: String {
+        idleWaitMax > 0 ? "自动切换时有会话在跑就先等它这一轮跑完，最多等 \(mmss(idleWaitMax))；用量到 \(Int(noWaitAt))% 就不再等"
+                        : "自动切换不等正在跑的会话"
+    }
+
+    enum IdleVerdict: Equatable {
+        /// Switch now. `note` says how the wait ended, when there was one or when turns are cut.
+        case go(note: String?)
+        case wait
+    }
+
+    /// An org change cuts every running turn: the work in flight is thrown away, queued messages
+    /// are lost, and the session has to be woken by the relay. Most turns end within a few
+    /// minutes, so a due automatic switch holds on until none is running, within these limits.
+    func idleVerdict(running: Int, waited: TimeInterval, usage: OrgUsage?) -> IdleVerdict {
+        if running == 0 { return .go(note: waited > 0 ? "等了 \(mmss(waited))，会话都跑完了" : nil) }
+        if idleWaitMax <= 0 { return .go(note: "还有 \(running) 个会话在跑（没开等待）") }
+        if let u = usage, u.error == nil, u.peak >= noWaitAt {
+            return .go(note: "用量到 \(Int(u.peak.rounded()))%，不再等，还有 \(running) 个会话在跑")
+        }
+        if waited >= idleWaitMax { return .go(note: "等满 \(mmss(idleWaitMax))，还有 \(running) 个会话在跑") }
+        return .wait
+    }
 
     var summary: String {
         "5 小时到 \(Int(fiveHourSwitchAt))% 或周用量到 \(Int(weeklySwitchAt))% 时切走；只切到 5 小时 < \(Int(targetFiveHourMax))%、周 < \(Int(targetWeeklyMax))% 的 team"
@@ -116,6 +144,7 @@ struct Snapshot {
         lines.append("下一个：" + (next?.name ?? "没有符合条件的 team"))
         if let r = leaveReason { lines.append("当前 team 该切了：\(r)") }
         lines.append("规则：" + cfg.policy.summary)
+        lines.append("等待：" + cfg.policy.waitSummary)
         return lines.joined(separator: "\n")
     }
 }

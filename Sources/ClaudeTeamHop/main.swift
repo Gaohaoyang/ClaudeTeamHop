@@ -18,6 +18,7 @@ watch every team's usage and move to the best one automatically.
   claudeteamhop relay-test <session> [--dry-run]  send a session a harmless test message (--dry-run: print the real one)
   claudeteamhop artifacts [--all]     published pages and the team each copy lives in
   claudeteamhop relay-missed [--dry-run]  resend "continue" to sessions the last switch cut off that are still stopped
+  claudeteamhop running               sessions mid-turn right now (an automatic switch waits for these)
   claudeteamhop affected [since]      sessions a switch hurt since "yyyy-MM-dd HH:mm:ss"
 """
 
@@ -194,6 +195,17 @@ case "relay-missed":
     let result = Relay.deliver(plan)
     Log.info("补发接力（\(Log.stamp(last.at)) 那次切换）：\(result)")
     print(result)
+
+case "running":
+    // What an automatic switch that came due right now would wait for.
+    let now = Sessions.runningNow()
+    if now.sessions.isEmpty {
+        print("\(cfg.name(of: now.org)) 里现在没有会话在跑：自动切换到了阈值会直接切")
+    } else {
+        print("\(cfg.name(of: now.org)) 里正在跑的会话（\(now.sessions.count) 个）：")
+        for s in now.sessions { print("  「\(s.title)」这一轮已跑 \(mmss(Date().timeIntervalSince(s.since)))｜\(s.id)") }
+    }
+    print(cfg.policy.waitSummary)
 
 case "affected", "interrupted":
     let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"

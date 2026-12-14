@@ -7,7 +7,22 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastStatus = ""
     private var snapshot: Snapshot?
     private var refreshing = false
-    private var pending: (team: Team, fireAt: Date, reason: String)?
+    /// An automatic switch that is due: first a notice that can be cancelled, then, while
+    /// sessions are still mid-turn, a wait for them to finish.
+    private struct Pending {
+        let id = UUID()
+        var team: Team
+        var fireAt: Date
+        var reason: String
+        /// The org it leaves. If Desktop is no longer on it, the switch is dropped.
+        var from: String?
+        var usage: OrgUsage?
+        /// Set once the notice is over and turns are still running.
+        var waitingSince: Date?
+        var running: [Sessions.Running] = []
+    }
+    private var pending: Pending?
+    private var checking = false
     private var pendingTimer: Timer?
     private var pollTimer: Timer?
     private var lastSwitchAt: Date?
@@ -16,6 +31,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     static let cooldown: TimeInterval = 20 * 60
     static let grace: TimeInterval = 60
+    /// How often a waiting switch looks again at what is running.
+    static let recheck: TimeInterval = 15
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.echo = false
@@ -76,16 +93,82 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-        pending = (team, Date().addingTimeInterval(Self.grace), reason)
-        notify("ClaudeTeamHop · 即将自动切换", "\(cfg.name(of: snap.current)) \(reason)，\(Int(Self.grace)) 秒后切到 \(team.name)。Desktop 里没发出的草稿会被删掉，要取消，点菜单栏的 ClaudeTeamHop。")
-        pendingTimer = Timer.scheduledTimer(withTimeInterval: Self.grace, repeats: false) { [weak self] _ in self?.firePending() }
+        pending = Pending(team: team, fireAt: Date().addingTimeInterval(Self.grace), reason: reason, from: snap.current, usage: snap.currentUsage)
+        let wait = cfg.policy.idleWaitMax > 0 ? "；有会话在跑就等它这一轮跑完（最多 \(mmss(cfg.policy.idleWaitMax))）" : ""
+        Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，\(Int(Self.grace)) 秒后自动切到 \(team.name)\(wait)")
+        notify("ClaudeTeamHop · 即将自动切换", "\(cfg.name(of: snap.current)) \(reason)，\(Int(Self.grace)) 秒后切到 \(team.name)\(wait)。Desktop 里没发出的草稿会被删掉，要取消，点菜单栏的 ClaudeTeamHop。")
+        armPending(after: Self.grace)
         updateTitle()
     }
 
+    private func armPending(after delay: TimeInterval) {
+        pendingTimer?.invalidate()
+        pendingTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in self?.firePending() }
+    }
+
+    /// The notice is over, or a waiting switch looks again: switch when no session is mid-turn
+    /// (or the wait has run out), otherwise look again in a moment.
     private func firePending() {
-        guard let p = pending else { return }
+        guard let p = pending, !checking else { return }
+        if busy { armPending(after: Self.recheck); return }
+        checking = true
+        let p0 = p.id
+        // The regular poll may have read the usage more recently than this switch did.
+        let known = [p.usage, snapshot?.currentUsage].compactMap { $0 }
+            .filter { $0.orgUuid == p.from && $0.error == nil }.max { $0.fetchedAt < $1.fetchedAt }
+        DispatchQueue.global(qos: .utility).async {
+            let cfg = Config.load()
+            let now = Sessions.runningNow()
+            var usage = known
+            // Usage keeps climbing while the switch waits: read the current team's again each minute.
+            if p.waitingSince != nil, let org = now.org, Date().timeIntervalSince(usage?.fetchedAt ?? .distantPast) >= 60 {
+                let fresh = Usage.usage(orgUuid: org, name: cfg.name(of: org))
+                if fresh.error == nil { usage = fresh }
+            }
+            DispatchQueue.main.async {
+                self.checking = false
+                // Cancelled or replaced while this check ran.
+                guard var p = self.pending, p.id == p0 else { return }
+                if let org = now.org, let from = p.from, org != from {
+                    self.dropPending("Desktop 已经不在 \(cfg.name(of: from)) 了，这次自动切换取消")
+                    return
+                }
+                if let u = usage, cfg.policy.leaveReason(u) == nil {
+                    self.dropPending("\(u.name) 的用量回到阈值以下了，这次自动切换取消")
+                    return
+                }
+                let waited = p.waitingSince.map { Date().timeIntervalSince($0) } ?? 0
+                switch cfg.policy.idleVerdict(running: now.sessions.count, waited: waited, usage: usage) {
+                case .go(let note):
+                    self.pending = nil
+                    self.doSwitch(p.team, label: "自动切换（\(p.reason)）",
+                                  trigger: "自动：\(p.reason)，到了切换阈值" + (note.map { "；\($0)" } ?? ""))
+                case .wait:
+                    let names = now.sessions.map { "「\($0.title)」" }.joined()
+                    if p.waitingSince == nil {
+                        p.waitingSince = Date()
+                        Log.info("自动切换先等一等：\(now.sessions.count) 个会话还在跑（\(names)），等这一轮跑完再切到 \(p.team.name)，最多等 \(mmss(cfg.policy.idleWaitMax))")
+                        notify("ClaudeTeamHop · 先不切", "\(now.sessions.count) 个会话还在跑，等这一轮跑完再切到 \(p.team.name)（最多等 \(mmss(cfg.policy.idleWaitMax))）。要现在就切或取消，点菜单栏的 ClaudeTeamHop。")
+                    } else if Set(now.sessions.map(\.id)) != Set(p.running.map(\.id)) {
+                        Log.info("还在等（已等 \(mmss(waited))）：\(now.sessions.count) 个会话在跑（\(names)）")
+                    }
+                    p.running = now.sessions
+                    p.usage = usage
+                    self.pending = p
+                    self.armPending(after: Self.recheck)
+                    self.updateTitle()
+                }
+            }
+        }
+    }
+
+    /// Ends a pending switch that no longer applies (no snooze: the next poll may start another).
+    private func dropPending(_ status: String) {
+        pendingTimer?.invalidate()
         pending = nil
-        doSwitch(p.team, label: "自动切换（\(p.reason)）", trigger: "自动：\(p.reason)，到了切换阈值")
+        lastStatus = status
+        Log.info(status)
+        updateTitle()
     }
 
     @objc private func cancelPending() {
@@ -93,7 +176,16 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pending = nil
         snoozeUntil = Date().addingTimeInterval(30 * 60)
         lastStatus = "已取消自动切换，30 分钟内不再自动切"
+        Log.info(lastStatus)
         updateTitle()
+    }
+
+    @objc private func switchPendingNow() {
+        guard let p = pending else { return }
+        pendingTimer?.invalidate()
+        pending = nil
+        let waited = p.waitingSince.map { "；等了 \(mmss(Date().timeIntervalSince($0)))，在菜单里点了现在就切" } ?? ""
+        doSwitch(p.team, label: "自动切换（\(p.reason)）", trigger: "自动：\(p.reason)，到了切换阈值\(waited)")
     }
 
     private func doSwitch(_ team: Team, label: String, trigger: String) {
@@ -130,7 +222,14 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let snap = snapshot
         let current = snap?.current ?? DesktopLog.currentOrg()
 
-        if let p = pending {
+        if let p = pending, let since = p.waitingSince {
+            let shown = p.running.prefix(3).map { "「\($0.title.prefix(20))」" }.joined() + (p.running.count > 3 ? "等" : "")
+            info(menu, "⏳ 等 \(p.running.count) 个会话这一轮跑完，再自动切到 \(p.team.name)（\(p.reason)）")
+            info(menu, "　已等 \(mmss(Date().timeIntervalSince(since)))，最多等 \(mmss(cfg.policy.idleWaitMax))：\(shown)")
+            add(menu, "不等了，现在就切", #selector(switchPendingNow))
+            add(menu, "取消这次自动切换（30 分钟内不再自动切）", #selector(cancelPending))
+            menu.addItem(.separator())
+        } else if let p = pending {
             let left = max(0, Int(p.fireAt.timeIntervalSinceNow))
             let mi = NSMenuItem(title: "⏳ \(left) 秒后自动切到 \(p.team.name)（\(p.reason)）— 点此取消", action: #selector(cancelPending), keyEquivalent: "")
             mi.target = self

@@ -66,10 +66,16 @@ struct Config: Codable {
     /// Connectors the user relies on; a target that has them signed in ranks first.
     var coreConnectors: [String]?
     var launchAtLogin: Bool?
+    /// An automatic switch waits up to this many minutes for running sessions to finish their
+    /// turn (default 10; 0 switches at once, as before).
+    var idleWaitMinutes: Double?
+    /// It stops waiting when the 5-hour or weekly usage reaches this percent (default 97).
+    var noWaitAt: Double?
 
     var policy: Policy {
         Policy(fiveHourSwitchAt: fiveHourSwitchAt ?? 90, weeklySwitchAt: weeklySwitchAt ?? 95,
-               targetFiveHourMax: targetFiveHourMax ?? 70, targetWeeklyMax: targetWeeklyMax ?? 85)
+               targetFiveHourMax: targetFiveHourMax ?? 70, targetWeeklyMax: targetWeeklyMax ?? 85,
+               idleWaitMax: max(0, idleWaitMinutes ?? 10) * 60, noWaitAt: noWaitAt ?? 97)
     }
 
     var profile: String { chromeProfile ?? "Profile 1" }
@@ -82,7 +88,8 @@ struct Config: Codable {
         // Filled in on the first usage refresh with every team the account belongs to.
         teams: [],
         chromeProfile: "Profile 1", nodePath: nil, relayFolder: nil, relayEnabled: true, ignoredTeams: ["Personal"], autoSwitch: true,
-        fiveHourSwitchAt: 90, weeklySwitchAt: 95, targetFiveHourMax: 70, targetWeeklyMax: 85, coreConnectors: nil, launchAtLogin: true)
+        fiveHourSwitchAt: 90, weeklySwitchAt: 95, targetFiveHourMax: 70, targetWeeklyMax: 85, coreConnectors: nil, launchAtLogin: true,
+        idleWaitMinutes: 10, noWaitAt: 97)
 
     static func load() -> Config {
         if let data = try? Data(contentsOf: Paths.configFile),
@@ -203,6 +210,12 @@ func waitFor<T>(_ timeout: TimeInterval, every interval: TimeInterval = 0.3, _ b
         Thread.sleep(forTimeInterval: interval)
     } while Date() < deadline
     return body()
+}
+
+/// 157 → "2m37s".
+func mmss(_ seconds: TimeInterval) -> String {
+    let s = max(0, Int(seconds.rounded()))
+    return "\(s / 60)m\(s % 60)s"
 }
 
 func notify(_ title: String, _ body: String) {

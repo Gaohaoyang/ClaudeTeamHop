@@ -163,8 +163,11 @@ enum DesktopLog {
 
     /// Desktop's latest org change: when it landed, and the orgs it went between.
     static func lastOrgChange(bytes: Int = 30_000_000) -> (at: Date, from: String, to: String)? {
-        for line in tail(Paths.desktopLog, bytes: bytes).reversed() {
-            if let g = groups(orgChange, line), let t = date(line) { return (t, g[1], g[2]) }
+        // Newest file first: a busy day can rotate the latest change out of main.log.
+        for f in files() {
+            for line in tail(f, bytes: bytes).reversed() {
+                if let g = groups(orgChange, line), let t = date(line) { return (t, g[1], g[2]) }
+            }
         }
         return nil
     }

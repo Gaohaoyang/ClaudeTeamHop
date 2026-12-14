@@ -15,6 +15,11 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - Switches automatically when the current team reaches 90% of its 5-hour limit or 95% of its
   weekly limit, after a 60-second notice that can be cancelled from the menu.
   Turn it off with "到阈值自动切换" in the menu.
+- An automatic switch waits for sessions that are in the middle of a turn: a switch cuts a
+  running turn off, throws its work away and loses its queued messages. It looks again every
+  15 seconds and switches once nothing is running, or after 10 minutes, or as soon as usage
+  reaches 97%, whichever comes first. The menu shows what it is waiting for and can switch at
+  once or cancel. Set `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
 - If the new team needs a fresh sign-in ("Sign in again to continue"), says so and waits up to
   10 minutes for it.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were
@@ -83,10 +88,14 @@ break it, and you should check that this kind of automation fits the terms of yo
 `~/.local/bin/claudeteamhop help` lists the commands (`usage`, `connectors`, `switch <team>`,
 `sync-sessions <team>`, `relay-missed`, …). `relay-missed` sends the "continue" message again
 to sessions the last switch cut off that are still stopped (`--dry-run` only lists them).
+`running` lists the sessions that are mid-turn right now, the ones an automatic switch waits for.
+
+`swift test` runs the unit tests.
 
 ## Files
 
-- `~/.config/claudeteamhop/config.json` — teams, thresholds, ignored teams, core connectors
+- `~/.config/claudeteamhop/config.json` — teams, thresholds, how long to wait for running
+  sessions, ignored teams, core connectors
 - `~/Library/Logs/ClaudeTeamHop/` — `claudeteamhop.log`, `last-switch.json`, `usage.json`, relay plans
 - `~/Library/Application Support/ClaudeTeamHop/backups/` — copies of anything it overwrites
   (extension storage, session records, archive indexes)
