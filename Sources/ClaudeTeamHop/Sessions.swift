@@ -92,6 +92,8 @@ enum Sessions {
         /// Set when the turn is stopped at a permission prompt or a question: when it asked, and the tool.
         var askedAt: Date? = nil
         var askedFor: String? = nil
+        /// When a look last found it mid-turn.
+        var seen: Date? = nil
 
         /// "停在提问上" / "停在权限确认上（<tool>）".
         var askText: String { askedFor == "AskUserQuestion" ? "停在提问上" : "停在权限确认上（\(askedFor ?? "?")）" }
@@ -130,6 +132,78 @@ enum Sessions {
     /// turn stays open until the person answers, which can take hours, and nothing is in flight
     /// in it, so it is not worth holding a switch for. The request has to come from the turn
     /// that is open now: an unanswered one from an earlier turn died with that turn.
+    /// What one look at the current team found.
+    struct Reading {
+        var org: String?
+        /// Mid-turn now.
+        var working: [Running] = []
+        /// Stopped at a permission prompt or a question: not waited for.
+        var asking: [Running] = []
+        /// Running at the previous look, not listed now, and Desktop's log has no end line for them.
+        var unconfirmed: [Running] = []
+        /// What was read and what was assumed, for the log.
+        var evidence = ""
+        /// The sessions an automatic switch waits for.
+        var waitFor: [Running] { working + unconfirmed }
+    }
+
+    /// One look at `org`: which sessions are mid-turn, which are stopped at a prompt or a
+    /// question, and which of the sessions that were running at the previous look (`previous`)
+    /// have gone quiet without Desktop's log showing that their turn ended.
+    ///
+    /// A session is mid-turn when its record holds an open turn or Desktop's log holds a start
+    /// line with no end line after it. A session that was running is finished only when the log
+    /// has an end line for it since it was last seen running: not reading it as running proves
+    /// nothing (2026-12-14 00:59: a session 81 minutes into a turn read as idle once, and the
+    /// switch cut it).
+    static func reading(org: String, floor: Date, turns: DesktopLog.Turns,
+                        asks: (_ since: Date) -> [String: (at: Date, tool: String)],
+                        previous: [Running] = [], at now: Date = Date(), root: URL = Sessions.root) -> Reading {
+        let inRecords = running(in: org, after: floor, root: root)
+        var open = Dictionary(inRecords.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for (id, since) in turns.open {
+            if let known = open[id] {
+                open[id]?.since = min(known.since, since)
+                continue
+            }
+            // Read by name: a record that cannot be listed or read still counts when the log shows its turn.
+            let record = Sessions.record(id, in: org, root: root)
+            if (record?["isArchived"] as? Bool) == true { continue }
+            open[id] = Running(id: id, title: (record?["title"] as? String) ?? "未命名会话", since: since)
+        }
+        let all = open.values.sorted { ($0.since, $0.id) < ($1.since, $1.id) }
+        let oldest = (all + previous).map(\.since).min()
+        var parts = split(all, asks: oldest.map(asks) ?? [:])
+        for i in parts.working.indices { parts.working[i].seen = now }
+
+        let listed = Set(all.map(\.id))
+        var notes = ["记录里 \(inRecords.count) 个会话有没结束的一轮，Desktop 日志里 \(turns.open.count) 个"]
+        var unconfirmed: [Running] = []
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        for s in previous where !listed.contains(s.id) {
+            // Log time has 1 s resolution.
+            let lastSeen = (s.seen ?? now).timeIntervalSince1970.rounded(.down)
+            if let ended = turns.ended[s.id], ended.timeIntervalSince1970 >= lastSeen {
+                notes.append("「\(s.title)」这一轮 \(clock.string(from: ended)) 结束")
+            } else {
+                unconfirmed.append(s)
+                notes.append("没读到「\(s.title)」在跑，但 Desktop 日志里没有它这一轮结束的记录，按还在跑算")
+            }
+        }
+        return Reading(org: org, working: parts.working, asking: parts.asking, unconfirmed: unconfirmed,
+                       evidence: notes.joined(separator: "；"))
+    }
+
+    /// A session's record in `org`, read by its file name.
+    static func record(_ id: String, in org: String, root: URL = Sessions.root) -> [String: Any]? {
+        for acct in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] {
+            let url = root.appendingPathComponent(acct).appendingPathComponent(org).appendingPathComponent("\(id).json")
+            if let data = try? Data(contentsOf: url), let rec = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { return rec }
+        }
+        return nil
+    }
+
     static func split(_ open: [Running], asks: [String: (at: Date, tool: String)]) -> (working: [Running], asking: [Running]) {
         var working: [Running] = [], asking: [Running] = []
         for var s in open {
@@ -144,17 +218,22 @@ enum Sessions {
         return (working, asking)
     }
 
-    /// The org Desktop is on, the sessions working in it now, and the ones with an open turn
-    /// that only wait for the person. Nothing runs while Desktop is closed.
-    static func runningNow() -> (org: String?, sessions: [Running], asking: [Running]) {
+    /// What an automatic switch has to know right now. `previous` is what its last look was
+    /// waiting for.
+    static func runningNow(previous: [Running] = []) -> Reading {
         let last = DesktopLog.lastOrgChange()
-        let org = last?.to ?? DesktopLog.currentOrg()
-        guard let app = Desktop.app, let org else { return (org, [], []) }
-        let floor = max(app.launchDate ?? .distantPast, last?.at ?? .distantPast)
-        let open = running(in: org, after: floor)
-        guard let oldest = open.map(\.since).min() else { return (org, [], []) }
-        let parts = split(open, asks: DesktopLog.awaitingPerson(since: oldest))
-        return (org, parts.working, parts.asking)
+        guard let org = last?.to ?? DesktopLog.currentOrg() else {
+            return Reading(org: nil, unconfirmed: previous, evidence: "读不出 Desktop 现在在哪个 team")
+        }
+        // A turn open since before Desktop started or last changed org is a leftover of a cut
+        // turn. Without Desktop's process there is no start time: such a leftover may then
+        // count, which costs a wait and never a cut turn.
+        let app = Desktop.app
+        let floor = max(app?.launchDate ?? .distantPast, last?.at ?? .distantPast)
+        var r = reading(org: org, floor: floor, turns: DesktopLog.turns(since: floor),
+                        asks: { DesktopLog.awaitingPerson(since: $0) }, previous: previous)
+        if app == nil { r.evidence += "；没找到 Desktop 进程" }
+        return r
     }
 
     static func modified(_ url: URL) -> Date {

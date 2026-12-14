@@ -199,16 +199,17 @@ case "relay-missed":
 case "running":
     // What an automatic switch that came due right now would wait for.
     let now = Sessions.runningNow()
-    if now.sessions.isEmpty {
+    if now.working.isEmpty {
         print("\(cfg.name(of: now.org)) 里现在没有会话在跑：自动切换到了阈值会直接切")
     } else {
-        print("\(cfg.name(of: now.org)) 里正在跑的会话（\(now.sessions.count) 个）：")
-        for s in now.sessions { print("  「\(s.title)」这一轮已跑 \(mmss(Date().timeIntervalSince(s.since)))｜\(s.id)") }
+        print("\(cfg.name(of: now.org)) 里正在跑的会话（\(now.working.count) 个）：")
+        for s in now.working { print("  「\(s.title)」这一轮已跑 \(mmss(Date().timeIntervalSince(s.since)))｜\(s.id)") }
     }
     if !now.asking.isEmpty {
         print("在等你确认或回答、不算在跑的会话（\(now.asking.count) 个）：")
         for s in now.asking { print("  「\(s.title)」\(s.askText)，已等 \(mmss(Date().timeIntervalSince(s.askedAt ?? s.since)))｜\(s.id)") }
     }
+    print("依据：\(now.evidence)")
     print(cfg.policy.waitSummary)
 
 case "affected", "interrupted":

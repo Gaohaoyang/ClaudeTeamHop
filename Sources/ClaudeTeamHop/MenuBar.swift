@@ -19,7 +19,10 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var usage: OrgUsage?
         /// Set once the notice is over and turns are still running.
         var waitingSince: Date?
+        /// The sessions the last look decided to wait for.
         var running: [Sessions.Running] = []
+        /// Those of them kept only because nothing showed their turn had ended.
+        var quiet: Set<String> = []
     }
     private var pending: Pending?
     private var checking = false
@@ -118,7 +121,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .filter { $0.orgUuid == p.from && $0.error == nil }.max { $0.fetchedAt < $1.fetchedAt }
         DispatchQueue.global(qos: .utility).async {
             let cfg = Config.load()
-            let now = Sessions.runningNow()
+            let now = Sessions.runningNow(previous: p.running)
             var usage = known
             // Usage keeps climbing while the switch waits: read the current team's again each minute.
             if p.waitingSince != nil, let org = now.org, Date().timeIntervalSince(usage?.fetchedAt ?? .distantPast) >= 60 {
@@ -138,24 +141,31 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 let waited = p.waitingSince.map { Date().timeIntervalSince($0) } ?? 0
-                switch cfg.policy.idleVerdict(running: now.sessions.count, waited: waited, usage: usage) {
+                let waitFor = now.waitFor
+                switch cfg.policy.idleVerdict(running: waitFor.count, waited: waited, usage: usage) {
                 case .go(let note):
                     self.pending = nil
+                    // What the decision rested on, so that a wrong one can be traced afterwards.
+                    Log.info("判断依据：\(now.evidence)")
                     if !now.asking.isEmpty {
                         Log.info("不等这些会话，它们\(now.asking.count == 1 ? "" : "都")停在等你确认或回答上：" + now.asking.map { "「\($0.title)」\($0.askText)" }.joined(separator: "、"))
                     }
                     self.doSwitch(p.team, label: "自动切换（\(p.reason)）",
                                   trigger: "自动：\(p.reason)，到了切换阈值" + (note.map { "；\($0)" } ?? ""))
                 case .wait:
-                    let names = now.sessions.map { "「\($0.title)」" }.joined()
+                    let names = waitFor.map { "「\($0.title)」" }.joined()
                     if p.waitingSince == nil {
                         p.waitingSince = Date()
-                        Log.info("自动切换先等一等：\(now.sessions.count) 个会话还在跑（\(names)），等这一轮跑完再切到 \(p.team.name)，最多等 \(mmss(cfg.policy.idleWaitMax))")
-                        notify("ClaudeTeamHop · 先不切", "\(now.sessions.count) 个会话还在跑，等这一轮跑完再切到 \(p.team.name)（最多等 \(mmss(cfg.policy.idleWaitMax))）。要现在就切或取消，点菜单栏的 ClaudeTeamHop。")
-                    } else if Set(now.sessions.map(\.id)) != Set(p.running.map(\.id)) {
-                        Log.info("还在等（已等 \(mmss(waited))）：\(now.sessions.count) 个会话在跑（\(names)）")
+                        Log.info("自动切换先等一等：\(waitFor.count) 个会话还在跑（\(names)），等这一轮跑完再切到 \(p.team.name)，最多等 \(mmss(cfg.policy.idleWaitMax))")
+                        notify("ClaudeTeamHop · 先不切", "\(waitFor.count) 个会话还在跑，等这一轮跑完再切到 \(p.team.name)（最多等 \(mmss(cfg.policy.idleWaitMax))）。要现在就切或取消，点菜单栏的 ClaudeTeamHop。")
+                    } else if Set(waitFor.map(\.id)) != Set(p.running.map(\.id)) {
+                        Log.info("还在等（已等 \(mmss(waited))）：\(waitFor.count) 个会话在跑（\(names)）")
                     }
-                    p.running = now.sessions
+                    // Say so once when a session is kept only because nothing shows its turn ended.
+                    let quiet = Set(now.unconfirmed.map(\.id))
+                    if !quiet.isEmpty, quiet != p.quiet { Log.info("判断依据：\(now.evidence)") }
+                    p.quiet = quiet
+                    p.running = waitFor
                     p.usage = usage
                     self.pending = p
                     self.armPending(after: Self.recheck)

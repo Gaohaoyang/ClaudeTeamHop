@@ -172,6 +172,71 @@ enum DesktopLog {
         return nil
     }
 
+    /// Where each session's turns stand in Desktop's log.
+    struct Turns: Equatable {
+        /// Sessions with a turn started and not ended, and when it started.
+        var open: [String: Date] = [:]
+        /// When each session's latest turn ended.
+        var ended: [String: Date] = [:]
+    }
+
+    private static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
+    private static let session = #"(local_[0-9a-f-]+)"#
+    /// Desktop logs this whenever a session's Claude Code process starts a query: a turn the
+    /// person or the app sent, and equally one the session starts by itself when a background
+    /// command of its finishes. (It also logs it when a process starts with nothing to do; such
+    /// a session reads as mid-turn until its next turn ends or Desktop disconnects it.)
+    private static let turnStart = (mark: "Mapping internal session", re: regex(#"Mapping internal session \#(session) to CLI session"#))
+    /// A turn is over at its "Query completed" line; a stopped turn has only its cycle line; and
+    /// nothing runs in a session that was torn down, stopped, paused, disconnected or archived.
+    private static let turnEnds: [(mark: String, re: NSRegularExpression)] = [
+        ("Query completed for session", regex(#"\[Stop hook\] Query completed for session \#(session)"#)),
+        ("cycle for", regex(#"\[CCD CycleHealth\] \S+ cycle for \#(session) \("#)),
+        ("torn down", regex(#"Session \#(session) torn down"#)),
+        ("Stopping session", regex(#"Stopping session \#(session)"#)),
+        ("query iterator completed", regex(#"Session \#(session) query iterator completed"#)),
+        ("Pausing session", regex(#"Pausing session \#(session)"#)),
+        ("Idle timeout reached, disconnecting", regex(#"Idle timeout reached, disconnecting \#(session)"#)),
+        ("Archived session", regex(#"Archived session \#(session)"#)),
+    ]
+
+    private static func first(_ re: NSRegularExpression, _ line: String) -> String? {
+        guard let m = re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let r = Range(m.range(at: 1), in: line) else { return nil }
+        return String(line[r])
+    }
+
+    /// Every session's turns since `since`, from the start and end lines Desktop logs for them.
+    /// Checked against 18 days of logs (2026-11-26 to 12-14): 3,804 start lines, and no end line
+    /// without a start line before it. About half of all turns had no cycle around them, so the
+    /// session record never showed them as open.
+    static func turns(since: Date, files: [URL] = DesktopLog.files()) -> Turns {
+        // Newest file first, back to the one that starts before `since`; then read oldest first.
+        var chunks: [[String]] = []
+        for f in files {
+            let all = tail(f, bytes: 12_000_000)
+            chunks.insert(all.filter { $0.contains("local_") || $0.contains("Org changed") }, at: 0)
+            if let first = all.lazy.compactMap({ date($0) }).first, first < since { break }
+        }
+        var out = Turns()
+        for line in chunks.joined() {
+            if line.contains(turnStart.mark) {
+                guard let id = first(turnStart.re, line), let t = date(line), t >= since else { continue }
+                if out.open[id] == nil { out.open[id] = t }
+            } else if line.contains("[LocalSessionManager] Org changed") {
+                // Changing org tears every session down.
+                guard let t = date(line), t >= since else { continue }
+                for id in out.open.keys { out.ended[id] = t }
+                out.open.removeAll()
+            } else if let end = turnEnds.first(where: { line.contains($0.mark) }) {
+                guard let id = first(end.re, line), let t = date(line), t >= since else { continue }
+                out.open[id] = nil
+                out.ended[id] = t
+            }
+        }
+        return out
+    }
+
     /// Sessions that have put a permission prompt or a question to the person and have had no
     /// answer yet, with when they asked and for which tool. Desktop logs "Emitted tool
     /// permission request <id> for <tool> in session <session>" when it shows one (a question

@@ -18,8 +18,16 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - An automatic switch waits for sessions that are in the middle of a turn: a switch cuts a
   running turn off, throws its work away and loses its queued messages. It looks again every
   15 seconds and switches once nothing is running, or after 10 minutes, or as soon as usage
-  reaches 97%, whichever comes first. A session stopped at a permission prompt or a question
+  reaches 97%, whichever comes first. A session counts as mid-turn when its record holds an
+  open turn, or when Claude Desktop's log shows a turn that started and has not ended. The
+  log is what catches the turns a session starts by itself when one of its background
+  commands finishes: those never appear in its record. A session the switch was waiting for
+  counts as finished only once the log shows its turn ended; failing to read it as running is
+  not taken as proof. What each decision rested on goes to the log ("判断依据：…").
+  A session stopped at a permission prompt or a question
   is not waited for: its turn stays open until you answer, and nothing is in flight in it.
+  A session whose process started with nothing to do can read as mid-turn until Desktop
+  disconnects it, in which case the switch waits its full 10 minutes.
   The menu shows what it is waiting for and can switch at once or cancel. Set
   `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
 - If the new team needs a fresh sign-in ("Sign in again to continue"), says so and waits up to
