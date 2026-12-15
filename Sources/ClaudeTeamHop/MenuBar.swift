@@ -37,6 +37,16 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Teams whose free reset was tried without success, and until when it is left alone.
     private var resetHold: [String: Date] = [:]
 
+    /// Runs while the last switch has left Chrome on the team Desktop's connection to it still
+    /// carries: looks for Desktop to dial that connection again, then moves Chrome over.
+    private var followTimer: Timer?
+    private var followChecking = false
+    private var followTries = 0
+    private var followNotBefore: Date?
+    static let followEvery: TimeInterval = 20
+    /// How long to leave Chrome alone after each failed try to move it; then it gives up.
+    static let followRetry: [TimeInterval] = [60, 300, 900]
+
     static let cooldown: TimeInterval = 20 * 60
     static let grace: TimeInterval = 60
     /// How often a waiting switch looks again at what is running.
@@ -65,6 +75,65 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cfg = Config.load()
         if cfg.launchAtLogin ?? true { setLaunchAtLogin(true) }
         refresh()
+        armFollow()
+    }
+
+    // MARK: Chrome following a switch later
+
+    /// Keeps the timer going exactly while a switch has left Chrome waiting to follow.
+    private func armFollow() {
+        if Switcher.chromeHeld() == nil {
+            followTimer?.invalidate()
+            followTimer = nil
+            followTries = 0
+            followNotBefore = nil
+        } else if followTimer == nil {
+            followTimer = Timer.scheduledTimer(withTimeInterval: Self.followEvery, repeats: true) { [weak self] _ in self?.checkFollow() }
+        }
+    }
+
+    private func checkFollow() {
+        // Chrome's menu cannot be driven behind the lock screen: look again once it is unlocked.
+        guard !busy, !followChecking, Date() >= (followNotBefore ?? .distantPast), !screenLocked() else { return }
+        followChecking = true
+        DispatchQueue.global(qos: .utility).async {
+            let due = Switcher.chromeFollowDue()
+            DispatchQueue.main.async {
+                self.followChecking = false
+                guard let due else { self.armFollow(); return }  // nothing is held any more
+                if due, !self.busy { self.follow() }
+            }
+        }
+    }
+
+    private func follow() {
+        busy = true  // no switch while Chrome's menu is being driven
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Switcher.followChrome(Config.load(), willMove: { DispatchQueue.main.async { self.updateTitle() } })
+            DispatchQueue.main.async {
+                self.busy = false
+                switch result {
+                case .done(let text):
+                    self.lastStatus = "Chrome：\(text)"
+                    notify("ClaudeTeamHop · Chrome 跟过来了", String(text.prefix(220)))
+                case .failed(let why):
+                    self.followTries += 1
+                    if self.followTries > Self.followRetry.count {
+                        Switcher.giveUpChromeFollow(why)
+                        self.lastStatus = "Chrome 扩展没跟到 Desktop 的 team：\(why)"
+                        notify("ClaudeTeamHop · Chrome 没跟过来", "\(why)。可以在菜单里点「强制把 Chrome 扩展切到 Desktop 的 team」。")
+                    } else {
+                        let delay = Self.followRetry[self.followTries - 1]
+                        self.followNotBefore = Date().addingTimeInterval(delay)
+                        Log.info("Chrome 没跟过去（第 \(self.followTries) 次）：\(why)；\(mmss(delay)) 后再试")
+                    }
+                case .waiting, .nothing:
+                    break
+                }
+                self.updateTitle()
+                self.armFollow()
+            }
+        }
     }
 
     // MARK: polling and auto-switch
@@ -87,6 +156,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.updateTitle()
                 self.evaluate(cfg)
                 self.schedulePoll()
+                self.armFollow()  // a switch run from the command line may have left Chrome waiting
             }
         }
     }
@@ -345,6 +415,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             info(menu, refreshing ? "正在读取用量…" : "还没有用量数据")
         }
         if !lastStatus.isEmpty { info(menu, String(lastStatus.prefix(140))) }
+        if let held = Switcher.chromeHeld() {
+            info(menu, "Chrome 扩展先留在 \(cfg.name(of: held))，Desktop 重连 Chrome 后自动跟过来")
+        }
         menu.addItem(.separator())
 
         let usages = Dictionary(uniqueKeysWithValues: (snap?.usages ?? []).map { ($0.orgUuid, $0) })
@@ -416,6 +489,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.updateTitle()
                 notify("ClaudeTeamHop · \(label)", String(result.prefix(220)))
                 self.refresh()
+                self.armFollow()
             }
         }
     }

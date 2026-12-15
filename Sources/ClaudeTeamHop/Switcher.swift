@@ -20,6 +20,9 @@ struct SwitchReport: Codable {
     var desktopOk: Bool
     var chrome: String
     var chromeOk: Bool
+    /// Set while the extension is left on this org on purpose, waiting for Desktop to dial its
+    /// connection to Chrome again (see `Switcher.ChromeStep`); nil once it has followed.
+    var chromeHeldOn: String? = nil
     var affected: [String]
     var limitBlocked: [String]
     var relay: String
@@ -28,9 +31,141 @@ struct SwitchReport: Codable {
     var sessionSync: String
     var seconds: Int
     var summary: String
+
+    /// Ends a hold: records what became of Chrome, in the summary too.
+    mutating func closeHold(chrome text: String, ok: Bool) {
+        summary = summary.replacingOccurrences(of: "Chrome：\(chrome)", with: "Chrome：\(text)")
+        chrome = text
+        chromeOk = ok
+        chromeHeldOn = nil
+    }
 }
 
 enum Switcher {
+    // MARK: - Chrome and Desktop's connection to it
+
+    /// What a switch does with Chrome.
+    enum ChromeStep: Equatable {
+        /// Move claude.ai in Chrome, and so the extension, to the target now.
+        case move
+        /// Leave the extension on `org`: Desktop's connection to the relay was made before the
+        /// switch and still carries that org, so that is where Desktop's sessions reach the
+        /// extension. Moving it now would cut them off from Chrome until Desktop dials again.
+        case hold(org: String)
+    }
+
+    static func chromeStep(target: String, bridge: DesktopLog.Bridge, extensionOrg: String?) -> ChromeStep {
+        if let held = bridge.org, held != target, extensionOrg == held { return .hold(org: held) }
+        return .move
+    }
+
+    /// Whether a Chrome left on `held` can follow now: Desktop no longer has the connection
+    /// that carried that org (it dialed again, or none is up), or Desktop is back on `held`.
+    static func followDue(held: String, bridge: DesktopLog.Bridge, desktopOrg: String?) -> Bool {
+        bridge.org != held || desktopOrg == held
+    }
+
+    /// Desktop's connection to Claude in Chrome as its log shows it; none while Desktop is not running.
+    static func bridgeNow(currentOrg: String? = DesktopLog.currentOrg()) -> DesktopLog.Bridge {
+        Desktop.app == nil ? DesktopLog.Bridge() : DesktopLog.bridge(currentOrg: currentOrg)
+    }
+
+    static func describe(_ bridge: DesktopLog.Bridge, _ cfg: Config) -> String {
+        guard let at = bridge.dialedAt else { return "现在没连着，下次用 Chrome 时按 Desktop 当时的 team 连" }
+        return "\(Log.stamp(at)) 建的，登录在 \(cfg.name(of: bridge.org))，" + (bridge.extensionOn ? "连着扩展" : "没连着扩展")
+    }
+
+    /// Once the extension is on `org`: what Desktop's own log says about reaching it there.
+    static func reach(_ org: String, _ cfg: Config) -> String {
+        var bridge = bridgeNow()
+        guard let on = bridge.org else { return "Desktop 现在没连 Chrome，下次用时会连上" }
+        guard on == org else {
+            return "但 Desktop 连 Chrome 的那条连接还登录在 \(cfg.name(of: on))，等它重连（通常几小时内）会话才用得了 Chrome"
+        }
+        if !bridge.extensionOn {
+            bridge = waitFor(20, every: 2) { () -> DesktopLog.Bridge? in
+                let b = bridgeNow()
+                return b.extensionOn || b.org != org ? b : nil
+            } ?? bridge
+        }
+        return bridge.extensionOn ? "Desktop 已连上扩展" : "但 Desktop 的日志里 20 秒内没看到扩展连上"
+    }
+
+    static let reportFile = Paths.logDir.appendingPathComponent("last-switch.json")
+
+    static func lastReport() -> SwitchReport? {
+        (try? Data(contentsOf: reportFile)).flatMap { try? JSONDecoder().decode(SwitchReport.self, from: $0) }
+    }
+
+    /// The org the last switch left Chrome on, while Chrome still waits to follow.
+    static func chromeHeld() -> String? { lastReport()?.chromeHeldOn }
+
+    /// nil when no switch has left Chrome behind; otherwise whether it can follow now.
+    static func chromeFollowDue() -> Bool? {
+        guard let held = chromeHeld() else { return nil }
+        let org = DesktopLog.currentOrg()
+        return followDue(held: held, bridge: bridgeNow(currentOrg: org), desktopOrg: org)
+    }
+
+    enum ChromeFollow: Equatable {
+        /// No switch has left Chrome behind.
+        case nothing
+        /// Not yet, and why.
+        case waiting(String)
+        case done(String)
+        case failed(String)
+
+        var text: String {
+            switch self {
+            case .nothing: return "没有等着跟过去的 Chrome"
+            case .waiting(let why): return "还不能跟：\(why)"
+            case .done(let what): return what
+            case .failed(let why): return "没跟过去：\(why)"
+            }
+        }
+    }
+
+    /// The Chrome half of a switch that held the extension back: once Desktop has dialed its
+    /// connection to Chrome again, moves claude.ai in Chrome to the org Desktop is on.
+    /// `willMove` runs right before Chrome's menu is driven.
+    static func followChrome(_ cfg: Config, willMove: () -> Void = {}) -> ChromeFollow {
+        guard var report = lastReport(), let marked = report.chromeHeldOn else { return .nothing }
+        guard let org = DesktopLog.currentOrg() else { return .waiting("读不到 Desktop 在哪个 team") }
+        guard let ext = Chrome.extensionState(cfg) else { return .waiting("读不到扩展的状态") }
+        let name = cfg.name(of: org)
+        func close(_ text: String) -> ChromeFollow {
+            report.closeHold(chrome: text, ok: true)
+            writeJSON(report, to: reportFile)
+            Log.info("Chrome：\(text)")
+            return .done(text)
+        }
+        if ext.tokenOrg == org { return close("扩展已在 \(name)；" + reach(org, cfg)) }
+        let bridge = bridgeNow(currentOrg: org)
+        if case .hold(let held) = chromeStep(target: org, bridge: bridge, extensionOrg: ext.tokenOrg) {
+            if held != marked { report.chromeHeldOn = held; writeJSON(report, to: reportFile) }
+            return .waiting("Desktop 连 Chrome 的那条连接还登录在 \(cfg.name(of: held))")
+        }
+        if screenLocked() { return .waiting("屏幕锁着，解锁后再切 Chrome") }
+        guard let team = cfg.team(uuid: org) else { return .failed("配置里没有 Desktop 现在的 team（\(name)）") }
+        guard ext.followEnabled else { return .failed("扩展的跟随模式没开") }
+        Log.info("Desktop 连 Chrome 的连接：\(describe(bridge, cfg))；把留在 \(cfg.name(of: ext.tokenOrg)) 的扩展跟到 \(name)")
+        willMove()
+        let outcome = Chrome.switchClaudeAi(to: team, cfg: cfg)
+        Log.info("Chrome claude.ai 菜单：\(outcome.text)")
+        guard !outcome.isFailure else { return .failed("Chrome 里没切成：\(outcome.text)") }
+        guard Chrome.waitForExtension(org: org, cfg: cfg, timeout: 40) else { return .failed("40 秒内扩展没跟上") }
+        return close("扩展已跟到 \(name)（Desktop 重连后补切，未重启 Chrome）；" + reach(org, cfg))
+    }
+
+    /// Stops waiting for Chrome to follow after it failed too often, and records why.
+    static func giveUpChromeFollow(_ why: String) {
+        guard var report = lastReport(), report.chromeHeldOn != nil else { return }
+        let text = "扩展没跟到 Desktop 的 team：\(why)"
+        report.closeHold(chrome: text, ok: false)
+        writeJSON(report, to: reportFile)
+        Log.info("Chrome：\(text)")
+    }
+
     /// Every session an org change hurt: the ones Desktop's log names, plus the ones whose
     /// record still shows a turn that was open when the change landed.
     static func affected(since: Date, cutAt: Date, from: String?, to: String?, logBytes: Int = 6_000_000) -> [(id: String, reason: String)] {
@@ -45,9 +180,19 @@ enum Switcher {
     static func status(_ cfg: Config) -> String {
         let desktopOrg = DesktopLog.currentOrg()
         let ext = Chrome.extensionState(cfg)
+        let bridge = bridgeNow()
+        var chromeNote = ""
+        if let on = bridge.org, let extOrg = ext?.tokenOrg {
+            if extOrg == on, on != desktopOrg {
+                chromeNote = "\n　扩展先留在 \(cfg.name(of: on))，会话照常能用 Chrome；Desktop 重连后" + (chromeHeld() != nil ? "自动" : "要") + "跟到 \(cfg.name(of: desktopOrg))"
+            } else if extOrg != on, !bridge.extensionOn {
+                chromeNote = "\n　扩展不在这条连接登录的 team 上，会话现在用不了 Chrome；Desktop 重连（通常几小时内）后才连得上"
+            }
+        }
         var lines = [
             "Desktop：\(cfg.name(of: desktopOrg))",
             "Chrome 扩展：\(ext.map { cfg.name(of: $0.tokenOrg) } ?? "读不到")" + (ext?.followEnabled == true ? "（跟随已开）" : "（跟随未开，需做一次性准备）"),
+            "Desktop 连 Chrome 的连接：\(describe(bridge, cfg))" + chromeNote,
             "辅助功能权限：\(AX.trusted ? "有" : "没有")",
             "LevelDB 辅助脚本：\(Helper.installed ? "已装" : "未装")",
             "已知 team：\(cfg.teams.map { $0.name + ($0.orgUuid == nil ? "（ID 待学习）" : "") }.joined(separator: "、"))",
@@ -130,12 +275,20 @@ enum Switcher {
         }
         Log.info("Desktop：\(desktop)")
 
-        // 2. Chrome extension
+        // 2. Chrome extension. It goes where Desktop's connection to it is signed in, which
+        // after the switch may still be the team Desktop just left (see `ChromeStep`).
         var chrome = ""
         var chromeOk = false
+        var chromeHeldOn: String?
         if desktopOk, let uuid = team.orgUuid {
             let ext = Chrome.extensionState(cfg)
-            if ext?.tokenOrg == uuid {
+            let bridge = bridgeNow()
+            Log.info("Desktop 连 Chrome 的连接：\(describe(bridge, cfg))")
+            if case .hold(let held) = chromeStep(target: uuid, bridge: bridge, extensionOrg: ext?.tokenOrg) {
+                chromeOk = true; chromeHeldOn = held
+                chrome = "扩展先留在 \(cfg.name(of: held))：Desktop 连 Chrome 的那条连接是切换前建的、还登录在那边，现在把扩展切走会话就用不了 Chrome；等 Desktop 重连（通常几小时内）后自动跟到 \(team.name)"
+                    + (bridge.extensionOn ? "" : "（Desktop 的日志里，这条连接上现在没看到扩展）")
+            } else if ext?.tokenOrg == uuid {
                 chromeOk = true; chrome = "扩展已在 \(team.name)"
             } else if ext?.followEnabled != true && !options.forceChromeFallback {
                 chrome = "扩展的跟随模式没开，先在菜单里做一次性准备"
@@ -159,6 +312,8 @@ enum Switcher {
                     chrome = outcome.isFailure ? "Chrome 里没切成：\(outcome.text)" : "40 秒内扩展没跟上"
                 }
             }
+            // The extension being on the team is half of it: say whether Desktop reaches it there.
+            if chromeOk, chromeHeldOn == nil { chrome += "；" + reach(uuid, cfg) }
         } else {
             chrome = "Desktop 没切成，Chrome 不动"
         }
@@ -229,10 +384,13 @@ enum Switcher {
                 var parts: [String] = []
                 if !fixable.isEmpty {
                     var p = "\(team.name) 里还要连：\(fixable.joined(separator: "、"))"
-                    if chromeOk {
+                    if chromeOk, chromeHeldOn == nil {
                         Chrome.openWindow("https://claude.ai/settings/connectors", cfg: cfg)
                         Chrome.app?.activate()  // the relay leaves Desktop in front; bring the page up
                         p += "（已在 Chrome 打开 connector 设置页并放到最前面：点它们旁边的 Connect 授权一次，以后切回来就不用再连）"
+                    } else if chromeHeldOn != nil {
+                        // claude.ai in Chrome is still on the old team: its settings page would show that team's connectors.
+                        p += "（Chrome 跟到 \(team.name) 之后，在 claude.ai 的 connector 设置页点它们旁边的 Connect 授权一次）"
                     }
                     parts.append(p)
                 }
@@ -248,10 +406,10 @@ enum Switcher {
         let secs = Int(Date().timeIntervalSince(t0))
         let summary = (desktopOk && chromeOk ? "已切到 \(team.name)" : "切换未完成") + "｜原因：\(options.trigger)｜会话：\(sessionSync)｜Desktop：\(desktop)｜Chrome：\(chrome)｜登录：\(signIn)｜接力：\(relay)｜Connector：\(connectors)"
         let report = SwitchReport(startedAt: Log.stamp(t0), trigger: options.trigger, from: fromName, to: team.name, toOrg: team.orgUuid,
-                                  desktop: desktop, desktopOk: desktopOk, chrome: chrome, chromeOk: chromeOk,
+                                  desktop: desktop, desktopOk: desktopOk, chrome: chrome, chromeOk: chromeOk, chromeHeldOn: chromeHeldOn,
                                   affected: affected.map { "\($0.id) (\($0.reason))" }, limitBlocked: limited,
                                   relay: relay, relayPlan: planPath, connectors: connectors, sessionSync: sessionSync, seconds: secs, summary: summary)
-        writeJSON(report, to: Paths.logDir.appendingPathComponent("last-switch.json"))
+        writeJSON(report, to: reportFile)
         Log.info("完成（\(secs / 60)m\(secs % 60)s）：\(summary)")
         return report
     }

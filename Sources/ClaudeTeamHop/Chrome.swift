@@ -1,9 +1,11 @@
 import AppKit
 
 /// Claude in Chrome follows the org of claude.ai in the same Chrome profile once its
-/// follow-site mode is on. ClaudeTeamHop turns that mode on once (the `followOnFor` key) and then,
-/// on every switch, moves claude.ai in Chrome to the target org; the extension re-authorizes
-/// itself silently. The fallback rewrites `tokenOrg` with Chrome quit.
+/// follow-site mode is on. ClaudeTeamHop turns that mode on once (the `followOnFor` key) and then
+/// moves claude.ai in Chrome to the target org; the extension re-authorizes itself silently.
+/// It does so at the switch, or later when Desktop's connection to the extension is still
+/// signed in to the team it left (`Switcher.ChromeStep`). The fallback rewrites `tokenOrg`
+/// with Chrome quit.
 enum Chrome {
     static let bundleID = "com.google.Chrome"
     static let binary = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"

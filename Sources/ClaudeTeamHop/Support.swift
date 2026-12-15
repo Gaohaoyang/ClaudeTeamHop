@@ -228,6 +228,12 @@ func notify(_ title: String, _ body: String) {
     run("/usr/bin/osascript", ["-e", "display notification \"\(esc(body))\" with title \"\(esc(title))\""], timeout: 10)
 }
 
+/// Whether the screen is locked: the accessibility API cannot drive an app's menus then.
+func screenLocked() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return (session["CGSSessionScreenIsLocked"] as? Bool) ?? false
+}
+
 func readJSON(_ url: URL) -> [String: Any]? {
     guard let data = try? Data(contentsOf: url) else { return nil }
     return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

@@ -27,6 +27,25 @@ enum DesktopLog {
         return lines
     }
 
+    /// The lines of a log file that hold any of `marks`, in file order. Searches the bytes
+    /// instead of splitting the file into lines: the files hold tens of MB.
+    static func lines(in url: URL, holding marks: [String]) -> [String] {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return [] }
+        let newline = UInt8(ascii: "\n")
+        var found: [Data.Index: String] = [:]
+        for mark in marks {
+            let needle = Data(mark.utf8)
+            var from = data.startIndex
+            while from < data.endIndex, let hit = data.range(of: needle, in: from..<data.endIndex) {
+                let start = data[..<hit.lowerBound].lastIndex(of: newline).map { $0 + 1 } ?? data.startIndex
+                let end = data[hit.upperBound...].firstIndex(of: newline) ?? data.endIndex
+                found[start] = String(decoding: data[start..<end], as: UTF8.self)
+                from = end
+            }
+        }
+        return found.sorted { $0.key < $1.key }.map(\.value)
+    }
+
     static func date(_ line: String) -> Date? {
         guard line.count >= 19 else { return nil }
         return formatter.date(from: String(line.prefix(19)))
@@ -52,7 +71,7 @@ enum DesktopLog {
     /// else the org of the default Claude Code login (Desktop keeps it in step).
     static func currentOrg() -> String? {
         for f in files() {
-            for line in tail(f, bytes: 12_000_000).reversed() {
+            for line in lines(in: f, holding: ["[LocalSessionManager] Org changed"]).reversed() {
                 if let g = groups(orgChange, line) { return g[2] }
             }
         }
@@ -170,6 +189,69 @@ enum DesktopLog {
             }
         }
         return nil
+    }
+
+    // MARK: - Desktop's connection to Claude in Chrome
+
+    /// Desktop's connection to the relay through which its sessions reach the Claude in Chrome
+    /// extension. Desktop signs that connection in once, with the org it is on at that moment,
+    /// and keeps it when it changes org afterwards; the relay pairs it only with an extension
+    /// signed in to the same org. So after an org change the extension is reachable on the org
+    /// of the connection, not on Desktop's own, until Desktop dials again.
+    struct Bridge: Equatable {
+        /// When the connection that is up was dialed; nil when none is up (the next one will
+        /// carry the org Desktop is on when it dials).
+        var dialedAt: Date?
+        /// The org Desktop was on when it dialed.
+        var org: String?
+        /// Whether the relay has the extension on that connection.
+        var extensionOn = false
+    }
+
+    private static let bridgeDial = "Connecting to bridge"
+    /// After these no connection is up: it closed, went dead, or Desktop started anew.
+    private static let bridgeDown = ["Bridge connection closed", "closing dead connection", "Bridge connect stuck", "MCP server registered"]
+    private static func endsBridge(_ line: String) -> Bool { bridgeDown.contains { line.contains($0) } }
+
+    /// The connection's state after `lines` (oldest first). `currentOrg` is the org Desktop is
+    /// on now: the org of a connection that has no org change before or after it in `lines`.
+    static func bridge(lines: [String], currentOrg: String?) -> Bridge {
+        var out = Bridge()
+        var org: String?
+        for line in lines {
+            if line.contains("[LocalSessionManager] Org changed") {
+                guard let g = groups(orgChange, line) else { continue }
+                // Dialed before the first org line: on the org this change leaves.
+                if out.dialedAt != nil, out.org == nil { out.org = g[1] }
+                org = g[2]
+            } else if line.contains("[claude-in-chrome]") {
+                if line.contains(bridgeDial) {
+                    out = Bridge(dialedAt: date(line) ?? .distantPast, org: org)
+                } else if endsBridge(line) {
+                    out = Bridge()
+                } else if out.dialedAt != nil {
+                    if line.contains("Paired with Chrome extension") || line.contains("Chrome extension connected to bridge") {
+                        out.extensionOn = true
+                    } else if line.contains("Waiting for Chrome extension") || line.contains("Chrome extension disconnected from bridge") {
+                        out.extensionOn = false
+                    }
+                }
+            }
+        }
+        if out.dialedAt != nil, out.org == nil { out.org = currentOrg }
+        return out
+    }
+
+    /// The connection's state now, from Desktop's log.
+    static func bridge(files: [URL] = DesktopLog.files(), currentOrg: String? = DesktopLog.currentOrg()) -> Bridge {
+        // Newest file first, back to the one that holds the latest dial or drop; then read oldest first.
+        var chunks: [[String]] = []
+        for f in files {
+            let some = lines(in: f, holding: ["[claude-in-chrome]", "[LocalSessionManager] Org changed"])
+            chunks.insert(some, at: 0)
+            if some.contains(where: { $0.contains(bridgeDial) || endsBridge($0) }) { break }
+        }
+        return bridge(lines: Array(chunks.joined()), currentOrg: currentOrg)
     }
 
     /// Where each session's turns stand in Desktop's log.

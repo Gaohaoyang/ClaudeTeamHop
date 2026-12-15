@@ -1,8 +1,8 @@
 import AppKit
 
 let usage = """
-ClaudeTeamHop — switch Claude Desktop between teams, keep Claude in Chrome on the same team,
-watch every team's usage and move to the best one automatically.
+ClaudeTeamHop — switch Claude Desktop between teams, keep Claude in Chrome within reach of its
+sessions, watch every team's usage and move to the best one automatically.
 
   claudeteamhop                       menu bar app (default when launched as ClaudeTeamHop.app)
   claudeteamhop status                Desktop / extension teams and readiness
@@ -13,6 +13,8 @@ watch every team's usage and move to the best one automatically.
   claudeteamhop setup [--yes]         install the helper and turn on the extension's follow mode
                                 (quits and reopens Chrome once)
   claudeteamhop chrome <team>         only move claude.ai in Chrome (and so the extension)
+  claudeteamhop chrome-follow         finish a switch that left Chrome on the old team, once Desktop has
+                                reconnected to Chrome (the menu bar app does this by itself)
   claudeteamhop chrome-probe          read the team menu of claude.ai in Chrome without switching
   claudeteamhop force-chrome <team>   fallback: restart Chrome with the extension set to <team>
   claudeteamhop relay-test <session> [--dry-run]  send a session a harmless test message (--dry-run: print the real one)
@@ -111,6 +113,7 @@ case "switch":
     o.restartFallback = rest.contains("--restart-fallback")
     o.forceChromeFallback = rest.contains("--force-chrome")
     let r = Switcher.run(to: team(cfg, rest), cfg: cfg, options: o)
+    if r.chromeHeldOn != nil { print("Chrome 之后由菜单栏 app 自动跟过去；它没在运行的话，到时运行 claudeteamhop chrome-follow") }
     exit(r.desktopOk && r.chromeOk ? 0 : 1)
 
 case "setup":
@@ -127,8 +130,23 @@ case "chrome":
     let outcome = Chrome.switchClaudeAi(to: t, cfg: cfg)
     print("claude.ai：\(outcome.text)")
     if !outcome.isFailure, let uuid = t.orgUuid {
-        print(Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 40) ? "扩展已跟到 \(t.name)" : "40 秒内扩展没跟上")
+        if Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 40) {
+            print("扩展已跟到 \(t.name)；" + Switcher.reach(uuid, cfg))
+        } else {
+            print("40 秒内扩展没跟上")
+        }
     }
+
+case "chrome-follow":
+    let r = Switcher.followChrome(cfg)
+    print(r.text)
+    if case .failed = r { exit(1) }
+
+case "bridge":
+    // Debug: Desktop's connection to Claude in Chrome as its log shows it; with paths, as
+    // those log files show it (newest first).
+    let files = args.dropFirst().map { URL(fileURLWithPath: $0) }
+    print(Switcher.describe(files.isEmpty ? Switcher.bridgeNow() : DesktopLog.bridge(files: files, currentOrg: nil), cfg))
 
 case "chrome-probe":
     print(Chrome.probe(cfg).map { "Chrome 里的 team：" + $0.joined(separator: " / ") } ?? "Chrome 里读不到 team 菜单")
