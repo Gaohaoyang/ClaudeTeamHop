@@ -17,6 +17,13 @@ enum ResetButton {
     static let dismissing: Set<String> = ["cancel", "close", "dismiss", "not now", "back", "go back", "取消", "关闭"]
 
     /// "Reset for free", as the Usage page labels the button.
+    /// Whether a role is one Desktop gives a button. A button that opens a dialog or a menu
+    /// (aria-haspopup) comes as a pop-up button, and the reset button is one whenever its reset
+    /// gives back part of the week.
+    static func isButton(_ role: String) -> Bool {
+        ["AXButton", "AXPopUpButton", "AXMenuButton"].contains(role)
+    }
+
     static func isReset(_ label: String) -> Bool {
         OrgMenu.clean(label).lowercased().hasPrefix("reset for free")
     }
@@ -78,17 +85,17 @@ enum ResetButton {
                 let item = AX.first(in: bar, maxDepth: 6, budget: 3000) { e in
                     AX.role(e) == "AXMenuItem" && ["Settings", "Preferences", "设置", "偏好设置"].contains { AX.label(e).hasPrefix($0) }
                 }
-                if let item { AX.press(item) } else { AX.key(app.processIdentifier, AX.comma, command: true) }
+                if let item { _ = AX.press(item) } else { AX.key(app.processIdentifier, AX.comma, command: true) }
                 settings = waitFor(8, every: 0.4) { self.settingsDialog() }
             }
             guard settings != nil else { return "打不开 Desktop 的 Settings" }
             func inSettings(_ match: @escaping (AXUIElement) -> Bool) -> AXUIElement? {
                 settingsDialog().flatMap { AX.first(in: [$0], match) }
             }
-            guard let tab = waitFor(6, every: 0.4, { inSettings { AX.role($0) == "AXButton" && ResetButton.usageTabs.contains(AX.label($0)) } }) else {
+            guard let tab = waitFor(6, every: 0.4, { inSettings { ResetButton.isButton(AX.role($0)) && ResetButton.usageTabs.contains(AX.label($0)) } }) else {
                 return "Settings 里找不到 Usage 这一页"
             }
-            AX.press(tab)
+            _ = AX.press(tab)
             let shown = waitFor(8, every: 0.4) { inSettings { AX.role($0) == "AXHeading" && ResetButton.usageTabs.contains(AX.label($0)) } }
             return shown == nil ? "Usage 页没有显示出来" : nil
         }
@@ -104,7 +111,7 @@ enum ResetButton {
             var partSeen: Date?
             while true {
                 guard let settings = settingsDialog() else { return .closed }
-                if let button = AX.first(in: [settings], { AX.role($0) == "AXButton" && ResetButton.isReset(AX.label($0)) && AX.enabled($0) }) {
+                if let button = AX.first(in: [settings], { ResetButton.isButton(AX.role($0)) && ResetButton.isReset(AX.label($0)) && AX.enabled($0) }) {
                     return .button(button)
                 }
                 if partSeen == nil, AX.first(in: [settings], { AX.role($0) == "AXHeading" && AX.label($0) == "Limit resets" }) != nil {
@@ -120,9 +127,14 @@ enum ResetButton {
         func resetTexts() -> [String] {
             guard let settings = settingsDialog() else { return [] }
             var seen: [String] = []
-            for e in AX.all(in: [settings], { ["AXStaticText", "AXButton", "AXHeading"].contains(AX.role($0)) }) {
-                let text = OrgMenu.clean(AX.role(e) == "AXStaticText" ? AX.value(e) : AX.label(e))
-                if text.lowercased().contains("reset"), !seen.contains(text) { seen.append(text) }
+            for e in AX.all(in: [settings], { ["AXStaticText", "AXHeading"].contains(AX.role($0)) || ResetButton.isButton(AX.role($0)) }) {
+                let role = AX.role(e)
+                var text = OrgMenu.clean(role == "AXStaticText" ? AX.value(e) : AX.label(e))
+                guard text.lowercased().contains("reset") else { continue }
+                // A button is marked as one, and as greyed out when it is: that is what a
+                // failed search needs to say.
+                if ResetButton.isButton(role) { text = (AX.enabled(e) ? "按钮：" : "灰掉的按钮：") + text }
+                if !seen.contains(text) { seen.append(text) }
             }
             return seen
         }
@@ -133,8 +145,8 @@ enum ResetButton {
                 AX.key(app.processIdentifier, AX.escape)
                 if waitFor(3, every: 0.3, { self.settingsDialog() == nil ? true : nil }) == nil,
                    let settings = settingsDialog(),
-                   let button = AX.first(in: [settings], { AX.role($0) == "AXButton" && ["Close", "Close settings", "关闭"].contains(AX.label($0)) }) {
-                    AX.press(button)
+                   let button = AX.first(in: [settings], { ResetButton.isButton(AX.role($0)) && ["Close", "Close settings", "关闭"].contains(AX.label($0)) }) {
+                    _ = AX.press(button)
                 }
             }
             // (A fresh look at Desktop: the values of an existing object only move with a run loop.)
@@ -197,7 +209,7 @@ enum ResetButton {
             Log.info("点了 Reset for free，没有弹出确认框")
             return .pressed
         }
-        let buttons = AX.all(in: [dialog]) { AX.role($0) == "AXButton" && AX.enabled($0) }
+        let buttons = AX.all(in: [dialog]) { isButton(AX.role($0)) && AX.enabled($0) }
         let labels = buttons.map { OrgMenu.clean(AX.label($0)) }
         let seen = "看到的按钮：\(labels.filter { !$0.isEmpty }.joined(separator: " / "))"
         let texts = [AX.label(dialog)] + AX.all(in: [dialog]) { ["AXStaticText", "AXHeading"].contains(AX.role($0)) }.map { AX.value($0) + AX.label($0) } + labels

@@ -81,6 +81,13 @@ enum AX {
     }
 
     @discardableResult
+    /// What an element can be told to do ("AXPress", "AXShowMenu", ...).
+    static func actions(_ e: AXUIElement) -> [String] {
+        var names: CFArray?
+        guard AXUIElementCopyActionNames(e, &names) == .success else { return [] }
+        return (names as? [String]) ?? []
+    }
+
     static func press(_ e: AXUIElement) -> Bool {
         AXUIElementPerformAction(e, kAXPressAction as CFString) == .success
     }

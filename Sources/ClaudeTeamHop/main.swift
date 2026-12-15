@@ -89,7 +89,8 @@ case "ax-find":
     let ax = AX.appElement(app)
     Thread.sleep(forTimeInterval: 0.5)
     func line(_ e: AXUIElement) -> String {
-        [AX.role(e), AX.str(e, kAXSubroleAttribute), AX.label(e), AX.value(e)].map { String($0.prefix(140)) }.joined(separator: " | ")
+        [AX.role(e), AX.str(e, kAXSubroleAttribute), AX.label(e), AX.value(e), AX.actions(e).joined(separator: ",")]
+            .map { String($0.prefix(140)) }.joined(separator: " | ")
     }
     let hits = AX.all(in: AX.windows(ax)) { e in
         let text = line(e)

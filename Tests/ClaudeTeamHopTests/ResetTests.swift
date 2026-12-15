@@ -160,6 +160,8 @@ final class ResetButtonTests: XCTestCase {
     func testTheResetButtonIsKnownByItsLabel() {
         XCTAssertTrue(ResetButton.isReset("Reset for free"))
         XCTAssertTrue(ResetButton.isReset(" Reset for free\u{200B} "))
+        // The row's title is read out with the button's own words.
+        XCTAssertTrue(ResetButton.isReset("Reset for free Fable reset"))
         for other in ["Resets at 3:00 PM", "Limit resets", "No resets right now", "Reset", "Usage", ""] {
             XCTAssertFalse(ResetButton.isReset(other), other)
         }
@@ -176,6 +178,13 @@ final class ResetButtonTests: XCTestCase {
         XCTAssertNil(ResetButton.confirm(among: []))
         XCTAssertNil(ResetButton.confirm(among: ["Cancel", "Turn on extra usage", "Upgrade"]))
         XCTAssertNil(ResetButton.confirm(among: ["Cancel", "Reset now", "Reset later"]))
+    }
+
+    /// Desktop reports a button that opens a dialog as a pop-up button, and the reset button is
+    /// one whenever its reset gives back part of the week.
+    func testAButtonThatOpensADialogIsStillAButton() {
+        for role in ["AXButton", "AXPopUpButton", "AXMenuButton"] { XCTAssertTrue(ResetButton.isButton(role), role) }
+        for role in ["AXStaticText", "AXHeading", "AXLink", "AXGroup", ""] { XCTAssertFalse(ResetButton.isButton(role), role) }
     }
 
     func testOfSeveralCandidatesTheOneThatSaysResetIsTaken() {
