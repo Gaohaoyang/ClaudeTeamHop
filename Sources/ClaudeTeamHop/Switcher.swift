@@ -59,6 +59,14 @@ enum Switcher {
         return .move
     }
 
+    /// Whether Desktop should be restarted once it is on `target`, so that its sessions reach
+    /// Chrome there at once: its connection to Chrome is signed in on another org, and Desktop
+    /// dials again only when the relay drops that connection (every 40 min to 4 h) or after a
+    /// restart, at the first use of Chrome.
+    static func restartForChrome(target: String, bridge: DesktopLog.Bridge) -> Bool {
+        bridge.org.map { $0 != target } ?? false
+    }
+
     /// Whether a Chrome left on `held` can follow now: Desktop no longer has the connection
     /// that carried that org (it dialed again, or none is up), or Desktop is back on `held`.
     static func followDue(held: String, bridge: DesktopLog.Bridge, desktopOrg: String?) -> Bool {
@@ -273,6 +281,27 @@ enum Switcher {
                 desktop = outcome == .switched ? "点了切换，但 25 秒内日志没出现 Org changed" : outcome.text
             }
         }
+        // 1b. Desktop's connection to Chrome stays signed in on the org it was dialed on; Desktop
+        // dials again on the new org after a restart. The org change has cut every running turn
+        // already, so the restart costs a few seconds and lets Chrome follow now instead of
+        // hours later.
+        var restarted = false
+        if switched, desktopOk, let uuid = team.orgUuid {
+            let bridge = bridgeNow()
+            if restartForChrome(target: uuid, bridge: bridge) {
+                Log.info("Desktop 连 Chrome 的连接：\(describe(bridge, cfg))；重启 Desktop，让它按 \(team.name) 重连")
+                let r = Desktop.restart()
+                if r.ok, DesktopLog.currentOrg() == uuid {
+                    restarted = true
+                    desktop = "已切到 \(team.name)，并重启了 Desktop（\(r.text)），让它连 Chrome 时按 \(team.name) 登录"
+                } else if r.ok {
+                    desktop += "；重启 Desktop 后它在 \(cfg.name(of: DesktopLog.currentOrg()))，不在 \(team.name)"
+                    desktopOk = false
+                } else {
+                    desktop += "；没重启 Desktop：\(r.text)"
+                }
+            }
+        }
         Log.info("Desktop：\(desktop)")
 
         // 2. Chrome extension. It goes where Desktop's connection to it is signed in, which
@@ -360,7 +389,7 @@ enum Switcher {
                 let file = Paths.logDir.appendingPathComponent("relay-\(f.string(from: t0)).json")
                 writeJSON(plan, to: file)
                 planPath = file.path
-                Thread.sleep(forTimeInterval: 3)  // let Desktop finish reloading its sessions
+                Thread.sleep(forTimeInterval: restarted ? 8 : 3)  // let Desktop finish reloading its sessions
                 relay = Relay.deliver(plan)
             } else if !plan.sessions.isEmpty {
                 relay = "接力已关闭（\(plan.sessions.count) 个会话待继续）"

@@ -14,10 +14,15 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   claude.ai in the same Chrome profile).
 - Keeps Claude in Chrome within reach of Desktop's sessions across a switch. Desktop reaches
   the extension over a connection it signs in once, with the team it is on at that moment,
-  and keeps when it changes team; the extension has to be on that connection's team. So when
-  that connection was made before the switch, Chrome stays on the old team (sessions go on
-  using it) and follows by itself once Desktop has reconnected, usually within a few hours.
-  `claudeteamhop status` shows where the connection and the extension are.
+  and keeps when it changes team; the extension has to be on that connection's team. Desktop
+  signs a new connection in only when the old one drops (every 40 minutes to 4 hours) or after
+  a restart. So when that connection is still on the old team, the switch restarts Desktop
+  (a few seconds; the team change has cut every running turn already) and moves Chrome to the
+  new team at once. When Desktop asks before quitting (running sessions, background commands
+  or terminal tabs, unsaved work) or the switch runs from a shell inside Desktop, it answers
+  Cancel and does not restart: Chrome then stays on the old team (sessions go on using it) and
+  follows by itself once Desktop has reconnected. `claudeteamhop status` shows where the
+  connection and the extension are.
 - Before a switch, copies Desktop's Code sessions, their archive state and deletions into the
   target team, because Desktop keeps a separate session list per team.
 - Switches automatically when the current team reaches 90% of its 5-hour limit or 95% of its
