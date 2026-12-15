@@ -81,6 +81,11 @@ extension Policy {
         if five >= targetFiveHourMax || weekly >= targetWeeklyMax {
             return .skip("重置后预计 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%，还是不够用")
         }
+        // The model's own allowance comes back with "seven_day_overage_included" (the launch reset
+        // says it refills the Fable allowance); without it the model's week stays where it is.
+        if let m = u.modelPeak, !grant.clears.contains("seven_day_overage_included"), m.utilization >= targetWeeklyMax {
+            return .skip("重置后预计 \(m.name) 周用量还是 \(Int(m.utilization.rounded()))%，不够用")
+        }
         return .use(grant, fiveHourAfter: five, weeklyAfter: weekly)
     }
 }

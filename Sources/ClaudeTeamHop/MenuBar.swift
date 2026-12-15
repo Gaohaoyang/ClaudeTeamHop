@@ -140,7 +140,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func schedulePoll() {
         pollTimer?.invalidate()
-        let hot = (snapshot?.currentUsage?.peak ?? 0) >= 75
+        let hot = snapshot?.currentUsage.map { max($0.peak, $0.weeklyPeak) >= 75 } ?? false
         pollTimer = Timer.scheduledTimer(withTimeInterval: hot ? 120 : 300, repeats: false) { [weak self] _ in self?.refresh() }
     }
 
@@ -380,8 +380,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let p = pending { item.button?.title = p.reset != nil ? " ⏳ 重置" : " ⏳ \(cfg.shortName(p.team.name))"; return }
         guard let u = snapshot?.currentUsage else { item.button?.title = ""; return }
         func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))" } ?? "–" }
-        item.button?.title = " \(cfg.shortName(u.name)) \(pct(u.fiveHour))%·\(pct(u.sevenDay))%"
-        item.button?.toolTip = "\(u.name)：5 小时 \(pct(u.fiveHour))%，本周 \(pct(u.sevenDay))%"
+        // The second number is the tighter week: the whole week, or a model's own (Fable's).
+        let week = u.sevenDay == nil && u.modelPeak == nil ? "–" : "\(Int(u.weeklyPeak.rounded()))"
+        item.button?.title = " \(cfg.shortName(u.name)) \(pct(u.fiveHour))%·\(week)%"
+        let models = (u.models ?? []).map { "，\($0.name) 本周 \(Int($0.utilization.rounded()))%" }.joined()
+        item.button?.toolTip = "\(u.name)：5 小时 \(pct(u.fiveHour))%，本周 \(pct(u.sevenDay))%" + models
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

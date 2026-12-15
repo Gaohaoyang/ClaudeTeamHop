@@ -35,22 +35,24 @@ struct Policy {
     }
 
     var summary: String {
-        "5 小时到 \(Int(fiveHourSwitchAt))% 或周用量到 \(Int(weeklySwitchAt))% 时切走；只切到 5 小时 < \(Int(targetFiveHourMax))%、周 < \(Int(targetWeeklyMax))% 的 team"
+        "5 小时到 \(Int(fiveHourSwitchAt))% 或周用量（整周或单个模型如 Fable 的周限额）到 \(Int(weeklySwitchAt))% 时切走；只切到 5 小时 < \(Int(targetFiveHourMax))%、周 < \(Int(targetWeeklyMax))% 的 team"
     }
 
     /// Why the current team should be left, or nil.
     func leaveReason(_ u: OrgUsage) -> String? {
         if let w = u.fiveHour, w.utilization >= fiveHourSwitchAt { return "5 小时用量 \(Int(w.utilization.rounded()))%" }
         if let w = u.sevenDay, w.utilization >= weeklySwitchAt { return "周用量 \(Int(w.utilization.rounded()))%" }
+        if let m = u.modelPeak, m.utilization >= weeklySwitchAt { return "\(m.name) 周用量 \(Int(m.utilization.rounded()))%" }
         return nil
     }
 
     func eligible(_ u: OrgUsage) -> Bool {
-        u.error == nil && (u.fiveHour?.utilization ?? 0) < targetFiveHourMax && (u.sevenDay?.utilization ?? 0) < targetWeeklyMax
+        u.error == nil && (u.fiveHour?.utilization ?? 0) < targetFiveHourMax && u.weeklyPeak < targetWeeklyMax
     }
 
     /// Best team to move to: core connectors signed in first, then the most weekly headroom
-    /// (weekly is the scarce budget), then 5-hour usage, then the earlier 5-hour reset.
+    /// (weekly is the scarce budget; the tighter of the whole week and a model's own week), then
+    /// 5-hour usage, then the earlier 5-hour reset.
     /// Among teams about as good as that one (same connectors, weekly within 10 points, 5-hour
     /// within 15), the one that already holds more of the pages in use wins: sessions there can
     /// go on updating their pages instead of publishing new copies.
@@ -58,7 +60,7 @@ struct Policy {
         func better(_ a: OrgUsage, _ b: OrgUsage) -> Bool {
             let ma = missing[a.orgUuid]?.count ?? 0, mb = missing[b.orgUuid]?.count ?? 0
             if ma != mb { return ma < mb }
-            let wa = a.sevenDay?.utilization ?? 0, wb = b.sevenDay?.utilization ?? 0
+            let wa = a.weeklyPeak, wb = b.weeklyPeak
             if abs(wa - wb) > 1 { return wa < wb }
             let fa = a.fiveHour?.utilization ?? 0, fb = b.fiveHour?.utilization ?? 0
             if abs(fa - fb) > 1 { return fa < fb }
@@ -68,7 +70,7 @@ struct Policy {
         guard let top = candidates.first else { return nil }
         let close = candidates.filter { c in
             (missing[c.orgUuid]?.count ?? 0) == (missing[top.orgUuid]?.count ?? 0)
-                && (c.sevenDay?.utilization ?? 0) <= (top.sevenDay?.utilization ?? 0) + 10
+                && c.weeklyPeak <= top.weeklyPeak + 10
                 && (c.fiveHour?.utilization ?? 0) <= (top.fiveHour?.utilization ?? 0) + 15
         }
         let most = close.map { pagesHere[$0.orgUuid] ?? 0 }.max() ?? 0

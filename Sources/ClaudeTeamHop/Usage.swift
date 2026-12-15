@@ -7,6 +7,24 @@ struct UsageWindow: Codable {
     var resetsAt: Date?
 }
 
+/// A weekly limit of one model's own, apart from the team's whole week (Fable has one).
+struct ModelLimit: Codable, Equatable {
+    var name: String
+    var utilization: Double   // 0–100
+    var resetsAt: Date?
+
+    /// Reads the `limits` list of a usage answer: its "weekly_scoped" entries are these.
+    static func parse(_ usage: [String: Any]) -> [ModelLimit] {
+        ((usage["limits"] as? [[String: Any]]) ?? []).compactMap { l in
+            guard l["kind"] as? String == "weekly_scoped",
+                  let pct = ((l["percent_precise"] ?? l["percent"]) as? NSNumber)?.doubleValue else { return nil }
+            let model = ((l["scope"] as? [String: Any])?["model"] as? [String: Any])?["display_name"] as? String
+            guard let name = model ?? l["scope_key"] as? String else { return nil }
+            return ModelLimit(name: name, utilization: pct, resetsAt: Usage.date(l["resets_at"]))
+        }
+    }
+}
+
 struct OrgUsage: Codable {
     var orgUuid: String
     var name: String
@@ -16,14 +34,25 @@ struct OrgUsage: Codable {
     var fetchedAt: Date
     /// The team's free limit resets, when its usage answer lists any.
     var reset: ResetOffer? = nil
+    /// Models with a weekly limit of their own.
+    var models: [ModelLimit]? = nil
 
-    /// The tighter of the two windows; what decides whether the org can take more work.
+    /// The fullest model week, if a model has a weekly limit of its own.
+    var modelPeak: ModelLimit? { models?.max { $0.utilization < $1.utilization } }
+
+    /// The tighter of the whole week and a model's own week: a model whose week is used up cannot
+    /// run however much of the team's week is left.
+    var weeklyPeak: Double { max(sevenDay?.utilization ?? 0, modelPeak?.utilization ?? 0) }
+
+    /// The tighter of the limits every model shares. A model's own week is left out: once it is
+    /// used up the team still serves other models, so a turn running then can still finish.
     var peak: Double { max(fiveHour?.utilization ?? 0, sevenDay?.utilization ?? 0) }
 
     var line: String {
         if let error { return "读不到（\(error)）" }
         func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))%" } ?? "–" }
         var s = "5h \(pct(fiveHour)) · 周 \(pct(sevenDay))"
+        for m in models ?? [] { s += " · \(m.name) 周 \(Int(m.utilization.rounded()))%" }
         if let r = fiveHour?.resetsAt, (fiveHour?.utilization ?? 0) >= 50 { s += " · 5h \(Usage.untilText(r))后重置" }
         if let left = reset?.left, left > 0 { s += " · 免费重置 \(left) 次" }
         return s
@@ -158,7 +187,7 @@ enum Usage {
             return OrgUsage(orgUuid: orgUuid, name: name, error: "HTTP \(status)", fetchedAt: Date())
         }
         return OrgUsage(orgUuid: orgUuid, name: name, fiveHour: window(d["five_hour"]), sevenDay: window(d["seven_day"]),
-                        error: nil, fetchedAt: Date(), reset: ResetOffer.parse(d))
+                        error: nil, fetchedAt: Date(), reset: ResetOffer.parse(d), models: ModelLimit.parse(d))
     }
 
     /// Usage for every managed team (learns missing org ids from the org list first).

@@ -4,8 +4,10 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 
 - Sits at the right end of the menu bar (so the notch does not hide it on a crowded bar; ⌘-drag
   it elsewhere and it stays there) and shows the current team's initials with its 5-hour and
-  weekly usage, e.g. `CE1 7%·2%`. Set `"short"` on a team in the config to pick other letters.
-- Shows the 5-hour and weekly usage of every team, which core connectors each team is missing
+  weekly usage, e.g. `CE1 7%·2%`; the weekly number is the tighter of the whole week and a
+  model's own week (Fable has one). Set `"short"` on a team in the config to pick other letters.
+- Shows the 5-hour and weekly usage of every team (with the week of each model that has a
+  weekly limit of its own), which core connectors each team is missing
   (marking the ones the team has not opened to you), and the team it would move to next.
 - Switches Claude Desktop through its own account menu (no restart), confirming Desktop's
   "Switch organization" prompt, then moves Claude in Chrome to the same team (it follows
@@ -19,7 +21,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - Before a switch, copies Desktop's Code sessions, their archive state and deletions into the
   target team, because Desktop keeps a separate session list per team.
 - Switches automatically when the current team reaches 90% of its 5-hour limit or 95% of its
-  weekly limit, after a 60-second notice that can be cancelled from the menu.
+  weekly limit, after a 60-second notice that can be cancelled from the menu. A model's own
+  weekly limit counts as a weekly limit: a team whose Fable week is used up is left even when
+  its whole week is far from full, and a team is switched to only when both weeks have room.
   Turn it off with "到阈值自动切换" in the menu.
 - An automatic switch waits for sessions that are in the middle of a turn: a switch cuts a
   running turn off, throws its work away and loses its queued messages. It looks again every
