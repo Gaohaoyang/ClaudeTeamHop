@@ -19,10 +19,10 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   a restart. So when that connection is still on the old team, the switch restarts Desktop
   (a few seconds; the team change has cut every running turn already) and moves Chrome to the
   new team at once. When Desktop asks before quitting (running sessions, background commands
-  or terminal tabs, unsaved work) or the switch runs from a shell inside Desktop, it answers
-  Cancel and does not restart: Chrome then stays on the old team (sessions go on using it) and
-  follows by itself once Desktop has reconnected. `claudeteamhop status` shows where the
-  connection and the extension are.
+  or terminal tabs, unsaved work), it answers "Quit anyway". When the switch runs from a shell
+  inside Desktop, or Desktop does not quit, there is no restart: Chrome then stays on the old
+  team (sessions go on using it) and follows by itself once Desktop has reconnected.
+  `claudeteamhop status` shows where the connection and the extension are.
 - Before a switch, copies Desktop's Code sessions, their archive state and deletions into the
   target team, because Desktop keeps a separate session list per team.
 - Switches automatically when the current team reaches 90% of its 5-hour limit or 95% of its

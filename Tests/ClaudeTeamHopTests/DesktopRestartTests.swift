@@ -34,17 +34,18 @@ final class DesktopRestartTests: XCTestCase {
     }
 
     /// Desktop holds a quit back with "Quit anyway / [Wait for Claude] / Cancel" when sessions,
-    /// background commands or terminal tabs are running or work is unsaved. The restart backs
-    /// off (Cancel) rather than throw away what Desktop warns about.
-    func testDesktopsQuitPromptIsAnsweredWithCancel() {
-        XCTAssertEqual(Desktop.quitPromptCancel(among: ["Quit anyway", "Wait for Claude", "Cancel"]), 2)
-        XCTAssertEqual(Desktop.quitPromptCancel(among: ["Quit anyway", "Cancel"]), 1)
+    /// background commands or terminal tabs are running or work is unsaved. The user chose
+    /// (12-15) that the restart goes through: "Quit anyway".
+    func testDesktopsQuitPromptIsAnsweredWithQuitAnyway() {
+        XCTAssertEqual(Desktop.quitPromptConfirm(among: ["Quit anyway", "Wait for Claude", "Cancel"]), 0)
+        XCTAssertEqual(Desktop.quitPromptConfirm(among: ["Cancel", "Quit anyway"]), 1)
     }
 
+    /// Only the prompt that has both a "Quit anyway" and a "Cancel" is Desktop's quit prompt.
     func testOtherPromptsAreLeftAlone() {
-        XCTAssertNil(Desktop.quitPromptCancel(among: ["Switch organization", "Cancel"]))
-        XCTAssertNil(Desktop.quitPromptCancel(among: ["Quit anyway"]))
-        XCTAssertNil(Desktop.quitPromptCancel(among: []))
+        XCTAssertNil(Desktop.quitPromptConfirm(among: ["Switch organization", "Cancel"]))
+        XCTAssertNil(Desktop.quitPromptConfirm(among: ["Quit anyway"]))
+        XCTAssertNil(Desktop.quitPromptConfirm(among: []))
     }
 
     func testTheRealParentChainIsRead() {

@@ -46,19 +46,21 @@ enum Desktop {
 
     /// The Cancel button of Desktop's own prompt that holds a quit back ("Quit anyway",
     /// maybe "Wait for Claude", "Cancel"); nil for any other set of buttons.
-    static func quitPromptCancel(among labels: [String]) -> Int? {
-        guard labels.contains(where: { ["Quit anyway", "仍然退出"].contains($0) }) else { return nil }
-        return labels.firstIndex { ["Cancel", "取消"].contains($0) }
+    /// The "Quit anyway" button of Desktop's own prompt that holds a quit back ("Quit anyway",
+    /// maybe "Wait for Claude", "Cancel"); nil for any other set of buttons.
+    static func quitPromptConfirm(among labels: [String]) -> Int? {
+        guard labels.contains(where: { ["Cancel", "取消"].contains($0) }) else { return nil }
+        return labels.firstIndex { ["Quit anyway", "仍然退出"].contains($0) }
     }
 
-    /// Answers Desktop's quit prompt with Cancel; returns what it said, or nil when it is not up.
-    static func cancelQuitPrompt(_ app: NSRunningApplication) -> String? {
+    /// Answers Desktop's quit prompt with "Quit anyway"; returns what it said, or nil when it is not up.
+    static func confirmQuitPrompt(_ app: NSRunningApplication) -> String? {
         let ax = AX.appElement(app)
         for w in AX.windows(ax) {
             let buttons = AX.all(in: [w]) { AX.role($0) == "AXButton" }
-            guard let i = quitPromptCancel(among: buttons.map { AX.label($0) }) else { continue }
+            guard let i = quitPromptConfirm(among: buttons.map { AX.label($0) }) else { continue }
             let text = AX.all(in: [w]) { AX.role($0) == "AXStaticText" }.map { AX.value($0) }.filter { !$0.isEmpty }
-            _ = AX.press(buttons[i])
+            guard AX.press(buttons[i]) else { continue }
             return text.joined(separator: " ")
         }
         return nil
@@ -66,7 +68,8 @@ enum Desktop {
 
     /// Quits Desktop and opens it again; it comes back on the org it was on. Returns once it is
     /// up again, or why not. Desktop stops every session on quit, so this only runs right after
-    /// an org change, which has cut their turns already.
+    /// an org change, which has cut their turns already. When Desktop asks before quitting, the
+    /// answer is "Quit anyway" (the user's choice, 12-15).
     static func restart() -> (ok: Bool, text: String) {
         guard let old = app else { return (false, "Desktop 没在运行") }
         // Run from a shell inside Desktop, this process would end with it and never open it again.
@@ -75,14 +78,14 @@ enum Desktop {
         old.terminate()
         if waitFor(8, every: 0.5, { old.isTerminated ? true : nil }) == nil {
             // Desktop asks before quitting while something would be lost (running sessions,
-            // background commands, terminal tabs, unsaved work). Back off rather than lose it.
+            // background commands, terminal tabs, unsaved work). The user's choice: quit anyway.
             if DesktopLog.lines(since: t).contains(where: { $0.contains("vetoed by before-quit interceptor") }) {
-                let said = waitFor(5, every: 0.5) { cancelQuitPrompt(old) }
-                if said == nil { AX.key(old.processIdentifier, 53) }  // Escape answers it with Cancel
-                let what = said.map { "（它说：\($0.prefix(160))）" } ?? ""
-                return (false, "Desktop 退出前要确认，可能有会话、后台命令或终端在跑，或有没保存的内容；已点 Cancel，没重启" + what)
+                guard let said = waitFor(6, every: 0.5, { confirmQuitPrompt(old) }) else {
+                    return (false, "Desktop 退出前要确认，但没找到它的「Quit anyway」按钮，没重启；确认框可能还开着")
+                }
+                Log.info("Desktop 退出前要确认，已点「Quit anyway」：\(said.prefix(200))")
             }
-            guard waitFor(32, every: 0.5, { old.isTerminated ? true : nil }) != nil else { return (false, "Desktop 40 秒内没退出") }
+            guard waitFor(40, every: 0.5, { old.isTerminated ? true : nil }) != nil else { return (false, "Desktop 40 秒内没退出") }
         }
         Thread.sleep(forTimeInterval: 1)
         guard run("/usr/bin/open", ["-a", "Claude"], timeout: 15).ok else { return (false, "Desktop 退出了，但没能重新打开") }
