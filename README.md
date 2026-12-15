@@ -30,20 +30,29 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   disconnects it, in which case the switch waits its full 10 minutes.
   The menu shows what it is waiting for and can switch at once or cancel. Set
   `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
-- Knows each team's free limit resets ("Reset for free" on claude.ai's usage page): `usage`
-  and the menu show how many are left. A reset empties the 5-hour window and gives back what
-  the model with its own weekly limit used of the week; it does not reset the whole week. When
-  the team that reached the threshold has a reset that would bring it back under the limits a
-  team must meet to be switched to, the notice says so: use it on claude.ai while the switch is
-  announced or waiting, and the switch calls itself off once the usage has dropped.
-  Using the reset automatically instead of switching (`useFreeReset: true` in the config) is
-  built but does not work yet: claude.ai refuses the reset request from this app
-  (`ineligible`, reason `surface`), after which the team is switched as before, a minute later
-  than without it. `reset-probe <team>` shows that answer by sending the request to a team with
-  no reset left, where nothing can be used up. A reset cannot be taken back: with
-  `TEAMHOP_RESET_REHEARSAL=1` in its environment the app goes through every step, sends no
-  reset request and switches no team (an org id instead of `1` rehearses as if Desktop were on
-  that team).
+- A team that reaches the threshold and holds a free limit reset ("Reset for free" on the
+  Usage page) uses the reset first, after the same 60-second notice, and stays where it is: no
+  session is interrupted and nothing moves. The reset is used only when it would bring the team
+  back under the limits a team must meet to be switched to. It empties the 5-hour window and
+  gives back what the model with its own weekly limit used of the week; it does not reset the
+  whole week, so a team whose week is full for other reasons is switched instead. Each team
+  has its own resets; `usage` and the menu show how many are left and what the threshold would
+  do.
+  claude.ai takes a reset only from its own pages (a request from this app is answered
+  `ineligible`, reason `surface`), so the app uses it the way a person does: it opens Settings →
+  Usage in Desktop from the app menu, presses "Reset for free" and the confirmation that
+  follows, closes Settings and gives the front app back. That takes a few seconds, during which
+  Desktop has the keyboard. A dialog that does not speak of resetting, or whose confirming
+  button is not clear, is closed without a press. Whether the reset happened is read from the
+  team's usage afterwards; when it did not (no button, Settings closed twice, nothing changed),
+  the team is switched as before. `reset-check` opens the same page and says whether the button
+  is there, pressing nothing.
+  With `useFreeReset: false` in the config the app leaves resets alone and the switch notice
+  only says that one is there: use it by hand while the switch is announced or waiting, and the
+  switch calls itself off once the usage has dropped.
+  A reset cannot be taken back: with `TEAMHOP_RESET_REHEARSAL=1` in its environment the app
+  goes through every step, presses no reset button and switches no team (an org id instead of
+  `1` rehearses as if Desktop were on that team).
 - If the new team needs a fresh sign-in ("Sign in again to continue"), says so and waits up to
   10 minutes for it.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were

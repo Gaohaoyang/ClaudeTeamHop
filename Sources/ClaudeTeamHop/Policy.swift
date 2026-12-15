@@ -134,10 +134,10 @@ struct Snapshot {
         switch cfg.policy.resetVerdict(u) {
         case .use(_, let five, let weekly):
             let after = "预计重置后 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%"
-            return cfg.useFreeReset ?? false ? "先用 \(u.name) 的免费重置（\(after)），不切 team"
+            return cfg.useFreeReset ?? true ? "先用 \(u.name) 的免费重置（\(after)），不切 team"
                                              : leave + "；这个 team 还有免费重置，在 Claude 的 Settings → Usage 点 Reset for free 就不用切（\(after)）"
         case .skip(let why):
-            return cfg.useFreeReset ?? false ? leave + "（不用免费重置：\(why)）" : leave
+            return cfg.useFreeReset ?? true ? leave + "（不用免费重置：\(why)）" : leave
         }
     }
 

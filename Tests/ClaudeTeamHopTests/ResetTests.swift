@@ -155,53 +155,61 @@ final class ResetVerdictTests: XCTestCase {
     }
 }
 
-/// The reset request and what its answer means.
-final class ResetRequestTests: XCTestCase {
-    func testTheRequestNamesTheProgramTheGrantAndARequestId() throws {
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Reset.body(grant: "launch-reset", requestId: "r-1")) as? [String: String])
-        XCTAssertEqual(body, ["program": "cedar_ember", "grant_id": "launch-reset", "request_id": "r-1"])
-    }
-
-    func testOnlyAResetResultCountsAsReset() {
-        XCTAssertEqual(Reset.answer(status: 200, json: ["result": "reset", "resets_left": 0]), .reset)
-        for refusal in ["already_used", "not_limited", "cooldown", "ineligible", "unavailable"] {
-            XCTAssertEqual(Reset.answer(status: 200, json: ["result": refusal, "reason": "why"]), .refused("\(refusal)（why）"), refusal)
+/// What the buttons of Desktop's Usage page are taken for.
+final class ResetButtonTests: XCTestCase {
+    func testTheResetButtonIsKnownByItsLabel() {
+        XCTAssertTrue(ResetButton.isReset("Reset for free"))
+        XCTAssertTrue(ResetButton.isReset(" Reset for free\u{200B} "))
+        for other in ["Resets at 3:00 PM", "Limit resets", "No resets right now", "Reset", "Usage", ""] {
+            XCTAssertFalse(ResetButton.isReset(other), other)
         }
-        XCTAssertEqual(Reset.answer(status: 200, json: ["result": "cooldown"]), .refused("cooldown"))
     }
 
-    func testAStepUpCheckNeedsThePerson() {
-        let json: [String: Any] = ["error": ["details": ["error_code": "action_verification_required"]]]
-        XCTAssertEqual(Reset.answer(status: 403, json: json), .needsPerson)
-        XCTAssertEqual(Reset.answer(status: 403, json: ["error": ["message": "no"]]), .refused("HTTP 403"))
+    func testTheConfirmingButtonIsTheOneThatNeitherCancelsNorCloses() {
+        XCTAssertEqual(ResetButton.confirm(among: ["Cancel", "Reset"]), 1)
+        XCTAssertEqual(ResetButton.confirm(among: ["Reset limits", "Cancel"]), 0)
+        XCTAssertEqual(ResetButton.confirm(among: ["Close", "Cancel", "", "Yes, reset"]), 3)
     }
 
-    func testAnAnswerThatSaysNothingIsUnclear() {
-        XCTAssertEqual(Reset.answer(status: -1, json: nil), .unclear("没有收到回应"))
-        XCTAssertEqual(Reset.answer(status: 502, json: nil), .unclear("HTTP 502"))
-        XCTAssertEqual(Reset.answer(status: 200, json: ["result": "something_new"]), .unclear("看不懂的回应"))
-        XCTAssertEqual(Reset.answer(status: 429, json: nil), .refused("HTTP 429"))
-        XCTAssertEqual(Reset.answer(status: 404, json: nil), .refused("HTTP 404"))
+    func testWithoutOneClearCandidateNothingIsPressed() {
+        XCTAssertNil(ResetButton.confirm(among: ["Cancel"]))
+        XCTAssertNil(ResetButton.confirm(among: []))
+        XCTAssertNil(ResetButton.confirm(among: ["Cancel", "Turn on extra usage", "Upgrade"]))
+        XCTAssertNil(ResetButton.confirm(among: ["Cancel", "Reset now", "Reset later"]))
+    }
+
+    func testOfSeveralCandidatesTheOneThatSaysResetIsTaken() {
+        XCTAssertEqual(ResetButton.confirm(among: ["Cancel", "Learn more", "Reset now"]), 2)
+    }
+
+    /// Something else can come up after the button (a check that it is really the person, an
+    /// offer): only a dialog that speaks of resetting is confirmed.
+    func testOnlyADialogThatSpeaksOfResettingIsConfirmed() {
+        XCTAssertTrue(ResetButton.speaksOfReset(["Reset your limits?", "This uses your one free reset.", "Cancel", "Confirm"]))
+        XCTAssertTrue(ResetButton.speaksOfReset(["Are you sure?", "Cancel", "RESET"]))
+        XCTAssertFalse(ResetButton.speaksOfReset(["Verify it\u{2019}s you", "We sent a code to your email", "Cancel", "Continue"]))
+        XCTAssertFalse(ResetButton.speaksOfReset([]))
     }
 }
 
-/// The whole step: look again, send, and say what came of it.
+/// The whole step: look again, press, and say what came of it.
 final class ResetRunTests: XCTestCase {
     let policy = Policy(fiveHourSwitchAt: 90, weeklySwitchAt: 95, targetFiveHourMax: 70, targetWeeklyMax: 85)
 
-    /// Runs the step against a scripted team: `readings` are what each look at the usage returns.
-    func run(_ readings: [OrgUsage], answer: Reset.Answer = .reset, dryRun: Bool = false) -> (report: Reset.Report, sent: [String]) {
-        var left = readings, sent: [String] = []
+    /// Runs the step against a scripted team: `readings` are what each look at the usage returns
+    /// (the last one again for every further look).
+    func run(_ readings: [OrgUsage], answer: Reset.Answer = .pressed, dryRun: Bool = false) -> (report: Reset.Report, presses: Int, looks: Int) {
+        var left = readings, presses = 0, looks = 0
         let report = Reset.run(org: "org", name: "Team", policy: policy, dryRun: dryRun,
-                               read: { _ in left.count > 1 ? left.removeFirst() : left[0] },
-                               send: { org, grant, requestId in sent.append("\(org) \(grant) \(requestId.isEmpty ? "no id" : "id")"); return answer })
-        return (report, sent)
+                               read: { _ in looks += 1; return left.count > 1 ? left.removeFirst() : left[0] },
+                               press: { presses += 1; return answer }, pause: {})
+        return (report, presses, looks)
     }
 
     func testItResetsAndSaysWhatTheUsageWasBeforeAndAfter() {
         let r = run([usage(90, weekly: 45, offer: offer()), usage(1, weekly: 6, offer: offer(left: 0, usable: false))])
         XCTAssertEqual(r.report.outcome, .done)
-        XCTAssertEqual(r.sent, ["org launch-reset id"])
+        XCTAssertEqual(r.presses, 1)
         XCTAssertEqual(r.report.text, "已用掉一次免费重置：Team 5 小时 90% → 1%，周 45% → 6%；这个 team 的免费重置用完了")
     }
 
@@ -212,67 +220,80 @@ final class ResetRunTests: XCTestCase {
         XCTAssertTrue(r.report.text.hasSuffix("；这个 team 还剩 1 次免费重置"), r.report.text)
     }
 
-    func testItSendsNothingOnceTheUsageIsBackUnderTheThreshold() {
+    func testItPressesNothingOnceTheUsageIsBackUnderTheThreshold() {
         let r = run([usage(40, weekly: 45, offer: offer())])
         XCTAssertEqual(r.report.outcome, .notNeeded)
-        XCTAssertEqual(r.sent, [])
+        XCTAssertEqual(r.presses, 0)
     }
 
-    func testItSendsNothingWhenTheResetIsGoneOrWouldNotHelp() {
+    func testItPressesNothingWhenTheResetIsGoneOrWouldNotHelp() {
         var r = run([usage(90, weekly: 45, offer: offer(left: 0, usable: false))])
         XCTAssertEqual(r.report.outcome, .notUsed)
         XCTAssertEqual(r.report.text, "没用免费重置：这个 team 的免费重置用完了")
-        XCTAssertEqual(r.sent, [])
+        XCTAssertEqual(r.presses, 0)
         r = run([usage(40, weekly: 96, offer: offer(givesBack: 5))])
         XCTAssertEqual(r.report.outcome, .notUsed)
-        XCTAssertEqual(r.sent, [])
+        XCTAssertEqual(r.presses, 0)
     }
 
-    func testItSendsNothingWhenTheUsageCannotBeRead() {
+    func testItPressesNothingWhenTheUsageCannotBeRead() {
         var broken = usage(90, weekly: 45, offer: offer())
         broken.error = "HTTP 500"
         let r = run([broken])
         XCTAssertEqual(r.report.outcome, .notUsed)
-        XCTAssertEqual(r.sent, [])
+        XCTAssertEqual(r.presses, 0)
     }
 
-    func testARefusalIsNotClaimedAsAReset() {
-        let r = run([usage(90, weekly: 45, offer: offer())], answer: .refused("cooldown"))
+    func testAButtonThatCouldNotBePressedIsAFailure() {
+        let r = run([usage(90, weekly: 45, offer: offer())], answer: .notPressed("Usage 页上没有 Reset for free 按钮"))
         XCTAssertEqual(r.report.outcome, .failed)
-        XCTAssertEqual(r.report.text, "免费重置没成功：服务器没有重置（cooldown）")
-        XCTAssertEqual(r.sent.count, 1)
+        XCTAssertEqual(r.report.text, "免费重置没成功：Usage 页上没有 Reset for free 按钮")
+        XCTAssertEqual(r.looks, 1)
     }
 
-    func testAStepUpCheckIsReportedAsNeedingThePerson() {
-        let r = run([usage(90, weekly: 45, offer: offer())], answer: .needsPerson)
+    /// Pressing is not proof: the reset happened only if the team now has one fewer.
+    func testAPressThatChangedNothingIsNotClaimedAsAReset() {
+        let r = run([usage(90, weekly: 45, offer: offer()), usage(91, weekly: 45, offer: offer())])
         XCTAssertEqual(r.report.outcome, .failed)
-        XCTAssertEqual(r.report.text, "免费重置没成功：claude.ai 要你本人先确认身份，自动做不了")
+        XCTAssertEqual(r.report.text, "免费重置没成功：点了 Reset for free，但用量和重置次数都没有变")
+        XCTAssertEqual(r.presses, 1)
+        XCTAssertEqual(r.looks, 4)
     }
 
-    /// The answer was lost, but the reset went through: the usage shows it.
-    func testAnUnclearAnswerCountsAsResetWhenTheUsageShowsIt() {
-        let r = run([usage(90, weekly: 45, offer: offer()), usage(1, weekly: 6, offer: offer(left: 0, usable: false))], answer: .unclear("没有收到回应"))
+    func testAResetThatShowsUpALittleLaterIsStillSeen() {
+        let r = run([usage(90, weekly: 45, offer: offer()), usage(90, weekly: 45, offer: offer()), usage(1, weekly: 6, offer: offer(left: 0, usable: false))])
         XCTAssertEqual(r.report.outcome, .done)
-        XCTAssertEqual(r.sent.count, 1)
+        XCTAssertEqual(r.looks, 3)
+        XCTAssertEqual(r.presses, 1)
     }
 
-    func testAnUnclearAnswerIsAFailureWhenNothingChanged() {
-        let r = run([usage(90, weekly: 45, offer: offer()), usage(91, weekly: 45, offer: offer())], answer: .unclear("HTTP 502"))
-        XCTAssertEqual(r.report.outcome, .failed)
-        XCTAssertEqual(r.report.text, "免费重置没成功：HTTP 502，用量也没有变")
+    /// A used-up grant that is no longer listed: the usage itself shows the reset.
+    func testAResetIsSeenFromTheUsageWhenItsGrantIsNoLongerListed() {
+        let r = run([usage(90, weekly: 45, offer: offer()), usage(1, weekly: 6, offer: nil)])
+        XCTAssertEqual(r.report.outcome, .done)
+        XCTAssertEqual(r.report.text, "已用掉一次免费重置：Team 5 小时 90% → 1%，周 45% → 6%；这个 team 的免费重置用完了")
     }
 
-    /// The server said it reset, but the team is still over the threshold: say so, do not dress it up.
+    /// The reset is counted, but the team is still over the threshold: say so, do not dress it up.
     func testAResetThatDidNotBringTheUsageDownIsSaidPlainly() {
         let r = run([usage(90, weekly: 45, offer: offer()), usage(90, weekly: 45, offer: offer(left: 0, usable: false))])
         XCTAssertEqual(r.report.outcome, .done)
         XCTAssertTrue(r.report.text.contains("用量还在切换阈值以上"), r.report.text)
     }
 
-    func testARehearsalSendsNothing() {
+    func testWhenTheUsageCannotBeReadAfterThePressItSaysSo() {
+        var broken = usage(90, weekly: 45, offer: offer())
+        broken.error = "HTTP 500"
+        let r = run([usage(90, weekly: 45, offer: offer()), broken])
+        XCTAssertEqual(r.report.outcome, .failed)
+        XCTAssertEqual(r.report.text, "免费重置没成功：点了 Reset for free，但之后读不到 Team 的用量，不知道有没有重置")
+        XCTAssertEqual(r.presses, 1)
+    }
+
+    func testARehearsalPressesNothing() {
         let r = run([usage(90, weekly: 45, offer: offer())], dryRun: true)
         XCTAssertEqual(r.report.outcome, .rehearsed)
-        XCTAssertEqual(r.sent, [])
+        XCTAssertEqual(r.presses, 0)
         XCTAssertEqual(r.report.text, "演练，没有真的重置：本来会用掉 Team 的一次免费重置（launch-reset），预计 5 小时 90% → 0%，周 45% → 6%")
     }
 }

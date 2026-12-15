@@ -97,4 +97,5 @@ enum AX {
 
     static let escape: CGKeyCode = 53
     static let w: CGKeyCode = 13
+    static let comma: CGKeyCode = 43
 }

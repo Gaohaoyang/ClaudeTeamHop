@@ -85,28 +85,25 @@ extension Policy {
     }
 }
 
-/// Uses a team's free limit reset. A reset cannot be taken back, so nothing here sends the
-/// request except `run` without `dryRun`.
+/// Uses a team's free limit reset. A reset cannot be taken back, so nothing here presses the
+/// button except `run` without `dryRun`.
 enum Reset {
-    /// What the server's answer to a reset request means.
+    /// What came of going for Desktop's reset button.
     enum Answer: Equatable {
-        case reset
-        /// The server answered and did not reset.
-        case refused(String)
-        /// claude.ai wants the person to confirm who they are first.
-        case needsPerson
-        /// No usable answer: the reset may or may not have gone through.
-        case unclear(String)
+        /// The button and its confirmation were pressed. Whether the reset happened is read
+        /// from the usage afterwards.
+        case pressed
+        case notPressed(String)
     }
 
     enum Outcome: Equatable {
         case done
         /// The usage is back under the threshold: nothing to do.
         case notNeeded
-        /// There is no reset to use, or it would not help: nothing was sent.
+        /// There is no reset to use, or it would not help: nothing was pressed.
         case notUsed
         case failed
-        /// A rehearsal: everything but the request.
+        /// A rehearsal: everything but the press.
         case rehearsed
     }
 
@@ -115,7 +112,7 @@ enum Reset {
         var text: String
     }
 
-    /// A rehearsal goes through every step, sends no reset request and switches no team. It is
+    /// A rehearsal goes through every step, presses no reset button and switches no team. It is
     /// on when TEAMHOP_RESET_REHEARSAL is set in the environment: "1" rehearses on the team
     /// Desktop is on, an org id makes the threshold check (and nothing else) take that team for
     /// the one Desktop is on.
@@ -123,47 +120,18 @@ enum Reset {
     static var rehearsal: Bool { !rehearsalValue.isEmpty }
     static var rehearseAs: String? { rehearsalValue.count == 36 ? rehearsalValue : nil }
 
-    /// The request is claude.ai's own. `request_id` lets the server tell a repeat from a second reset.
-    static func body(grant: String, requestId: String) -> Data {
-        let fields = ["program": "cedar_ember", "grant_id": grant, "request_id": requestId]
-        return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
-    }
-
-    static func answer(status: Int, json: Any?) -> Answer {
-        let fields = json as? [String: Any]
-        if status == 403 {
-            let code = ((fields?["error"] as? [String: Any])?["details"] as? [String: Any])?["error_code"] as? String
-            return code == "action_verification_required" ? .needsPerson : .refused("HTTP 403")
-        }
-        if status < 0 { return .unclear("没有收到回应") }
-        if status >= 500 { return .unclear("HTTP \(status)") }
-        guard (200..<300).contains(status) else { return .refused("HTTP \(status)") }
-        guard let result = fields?["result"] as? String else { return .unclear("看不懂的回应") }
-        if result == "reset" { return .reset }
-        guard ["already_used", "not_limited", "cooldown", "ineligible", "unavailable"].contains(result) else {
-            return .unclear("看不懂的回应")
-        }
-        return .refused((fields?["reason"] as? String).map { "\(result)（\($0)）" } ?? result)
-    }
-
-    static func post(org: String, grant: String, requestId: String) -> (Int, Any?) {
-        Usage.post("/organizations/\(org)/reset_rate_limits", body: body(grant: grant, requestId: requestId), timeout: 35)
-    }
-
-    /// Looks at the team again, uses its reset if that is still the thing to do, and says what
-    /// came of it with the usage before and after.
     static func run(org: String, name: String, policy: Policy) -> Report {
         run(org: org, name: name, policy: policy, dryRun: rehearsal,
             read: { Usage.usage(orgUuid: $0, name: name) },
-            send: { org, grant, requestId in
-                let (status, json) = post(org: org, grant: grant, requestId: requestId)
-                return answer(status: status, json: json)
-            })
+            press: { ResetButton.press() },
+            pause: { Thread.sleep(forTimeInterval: 5) })
     }
 
-    /// `read` looks at a team's usage, `send` makes the request for (org, grant, request id).
-    static func run(org: String, name: String, policy: Policy, dryRun: Bool,
-                    read: (String) -> OrgUsage, send: (String, String, String) -> Answer) -> Report {
+    /// Looks at the team again, uses its reset if that is still the thing to do, and says what
+    /// came of it with the usage before and after. `read` looks at a team's usage, `press`
+    /// goes for the button, `pause` waits between the looks that follow a press.
+    static func run(org: String, name: String, policy: Policy, dryRun: Bool, read: (String) -> OrgUsage,
+                    press: () -> Answer, pause: () -> Void) -> Report {
         func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))%" } ?? "?" }
         let before = read(org)
         if let error = before.error { return Report(outcome: .notUsed, text: "没用免费重置：读不到 \(name) 的用量（\(error)）") }
@@ -178,24 +146,29 @@ enum Reset {
         if dryRun {
             return Report(outcome: .rehearsed, text: "演练，没有真的重置：本来会用掉 \(name) 的一次免费重置（\(grant.id)），预计 5 小时 \(pct(before.fiveHour)) → \(Int(five.rounded()))%，周 \(pct(before.sevenDay)) → \(Int(weekly.rounded()))%")
         }
-        let answer = send(org, grant.id, UUID().uuidString.lowercased())
-        switch answer {
-        case .refused(let why): return Report(outcome: .failed, text: "免费重置没成功：服务器没有重置（\(why)）")
-        case .needsPerson: return Report(outcome: .failed, text: "免费重置没成功：claude.ai 要你本人先确认身份，自动做不了")
-        case .reset, .unclear: break
-        }
-        let after = read(org)
-        if case .unclear(let why) = answer {
-            // The answer was lost. The reset went through only if the team now has one fewer.
-            guard after.error == nil, let now = after.reset?.grants.first(where: { $0.id == grant.id }) else {
-                return Report(outcome: .failed, text: "免费重置没成功：\(why)，之后也读不到这个 team 的重置次数")
+        if case .notPressed(let why) = press() { return Report(outcome: .failed, text: "免费重置没成功：\(why)") }
+        // Pressing is not proof, and the reset can take a moment to show: it happened once the
+        // team has one fewer. A grant that is no longer listed is judged by the usage itself.
+        var after = before
+        for look in 0..<3 {
+            if look > 0 { pause() }
+            after = read(org)
+            guard after.error == nil else { continue }
+            let happened: Bool
+            if let left = after.reset?.grants.first(where: { $0.id == grant.id })?.resetsLeft {
+                happened = left < grant.resetsLeft
+            } else {
+                happened = policy.leaveReason(after) == nil
             }
-            if now.resetsLeft >= grant.resetsLeft { return Report(outcome: .failed, text: "免费重置没成功：\(why)，用量也没有变") }
+            guard happened else { continue }
+            var text = "已用掉一次免费重置：\(name) 5 小时 \(pct(before.fiveHour)) → \(pct(after.fiveHour))，周 \(pct(before.sevenDay)) → \(pct(after.sevenDay))"
+            let left = after.reset?.left ?? 0
+            text += left > 0 ? "；这个 team 还剩 \(left) 次免费重置" : "；这个 team 的免费重置用完了"
+            if policy.leaveReason(after) != nil { text += "；但用量还在切换阈值以上" }
+            return Report(outcome: .done, text: text)
         }
-        var text = "已用掉一次免费重置：\(name) 5 小时 \(pct(before.fiveHour)) → \(pct(after.fiveHour))，周 \(pct(before.sevenDay)) → \(pct(after.sevenDay))"
-        let left = after.error == nil ? after.reset?.left ?? 0 : max(0, (before.reset?.left ?? 1) - 1)
-        text += left > 0 ? "；这个 team 还剩 \(left) 次免费重置" : "；这个 team 的免费重置用完了"
-        if after.error == nil, policy.leaveReason(after) != nil { text += "；但用量还在切换阈值以上" }
-        return Report(outcome: .done, text: text)
+        return Report(outcome: .failed, text: after.error == nil
+            ? "免费重置没成功：点了 Reset for free，但用量和重置次数都没有变"
+            : "免费重置没成功：点了 Reset for free，但之后读不到 \(name) 的用量，不知道有没有重置")
     }
 }

@@ -44,7 +44,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.echo = false
-        if Reset.rehearsal { Log.info("演练模式：不发重置请求，不切 team") }
+        if Reset.rehearsal { Log.info("演练模式：不点重置按钮，不切 team") }
         // New menu bar items start at the far left, which is the first place the notch hides on a
         // crowded menu bar. Start at the right instead (next to the system items); once the user
         // ⌘-drags it, macOS saves the new spot under the same name and it stays there.
@@ -95,12 +95,12 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard cfg.autoSwitch ?? true, !busy, pending == nil, let snap = snapshot, let reason = snap.leaveReason else { return }
         if let t = lastSwitchAt, Date().timeIntervalSince(t) < Self.cooldown { return }
         if let s = snoozeUntil, Date() < s { return }
-        // A free reset of this team would interrupt no session and move nothing. Using it
-        // automatically is off unless the config turns it on; without that, the notice says
-        // that there is one, and using it by hand in time calls the switch off.
+        // A free reset of this team comes first: it interrupts no session and moves nothing.
+        // With that turned off in the config, the notice says that there is one, and using it
+        // by hand in time calls the switch off.
         var noReset = "", hint = ""
         if let org = snap.current, let u = snap.currentUsage, u.error == nil, let here = cfg.team(uuid: org) {
-            if !(cfg.useFreeReset ?? false) {
+            if !(cfg.useFreeReset ?? true) {
                 if case .use(_, let five, let weekly) = cfg.policy.resetVerdict(u) {
                     hint = "\(here.name) 还有免费重置：在 Claude 的 Settings → Usage 点 Reset for free（预计重置后 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%），就不用切 team"
                 }
@@ -114,7 +114,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pending = p
                     let plan = "\(Int(Self.grace)) 秒后用掉它的一次免费重置（预计重置后 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%），不切 team"
                     Log.info("到切换阈值：\(here.name) \(reason)，\(plan)")
-                    notify("ClaudeTeamHop · 即将用免费重置", "\(here.name) \(reason)，\(plan)，会话不受影响。要取消，点菜单栏的 ClaudeTeamHop。")
+                    notify("ClaudeTeamHop · 即将用免费重置", "\(here.name) \(reason)，\(plan)，会话不受影响。到时 Desktop 会自己打开 Settings → Usage 点一下再关上。要取消，点菜单栏的 ClaudeTeamHop。")
                     armPending(after: Self.grace)
                     updateTitle()
                     return

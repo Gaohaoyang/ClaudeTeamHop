@@ -101,20 +101,9 @@ enum Usage {
 
     // MARK: claude.ai API
 
-    static func get(_ path: String) -> (Int, Any?) { request(path) }
-
-    static func post(_ path: String, body: Data, timeout: TimeInterval = 20) -> (Int, Any?) {
-        request(path, method: "POST", body: body, timeout: timeout)
-    }
-
-    private static func request(_ path: String, method: String = "GET", body: Data? = nil, timeout: TimeInterval = 20) -> (Int, Any?) {
+    static func get(_ path: String) -> (Int, Any?) {
         guard let s = session(), let url = URL(string: "https://claude.ai/api\(path)") else { return (-1, nil) }
-        var req = URLRequest(url: url, timeoutInterval: timeout)
-        req.httpMethod = method
-        if let body {
-            req.httpBody = body
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
+        var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue("sessionKey=\(s)", forHTTPHeaderField: "Cookie")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36",
@@ -122,16 +111,15 @@ enum Usage {
         req.setValue("web_claude_ai", forHTTPHeaderField: "anthropic-client-platform")
         let sem = DispatchSemaphore(value: 0)
         var status = -1
-        var data: Data?
-        URLSession.shared.dataTask(with: req) { d, resp, _ in
+        var body: Data?
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
             status = (resp as? HTTPURLResponse)?.statusCode ?? -1
-            data = d
+            body = data
             sem.signal()
         }.resume()
-        _ = sem.wait(timeout: .now() + timeout + 5)
-        // A refused reset is a 403 too, and says nothing about the sign-in.
-        if status == 401 || (status == 403 && method == "GET") { forgetSession() }
-        return (status, data.flatMap { try? JSONSerialization.jsonObject(with: $0) })
+        _ = sem.wait(timeout: .now() + 25)
+        if status == 401 || status == 403 { forgetSession() }
+        return (status, body.flatMap { try? JSONSerialization.jsonObject(with: $0) })
     }
 
     /// Every org the account belongs to, as (uuid, name, team). `team` is false for the

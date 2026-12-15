@@ -72,8 +72,8 @@ struct Config: Codable {
     /// It stops waiting when the 5-hour or weekly usage reaches this percent (default 97).
     var noWaitAt: Double?
     /// At the switch threshold, use the team's free limit reset first when it has one that
-    /// helps, and switch only without one. Off by default: claude.ai refuses the reset request
-    /// from this app, so for now the notice only says that a reset is there to use by hand.
+    /// helps (by pressing Desktop's own reset button), and switch only without one (default
+    /// true). When false, the switch notice only says that a reset is there to use by hand.
     var useFreeReset: Bool?
 
     var policy: Policy {
