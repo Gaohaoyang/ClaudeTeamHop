@@ -67,6 +67,11 @@ enum Switcher {
         bridge.org.map { $0 != target } ?? false
     }
 
+    /// How long after a switch the next automatic one may start. A switch that got Desktop to
+    /// the target is followed by a quiet spell, so usage numbers settle and two switches do not
+    /// chase each other. One that did not is tried again soon: the team is still at its limit.
+    static func autoCooldown(desktopOk: Bool) -> TimeInterval { desktopOk ? 20 * 60 : 2 * 60 }
+
     /// Whether a Chrome left on `held` can follow now: Desktop no longer has the connection
     /// that carried that org (it dialed again, or none is up), or Desktop is back on `held`.
     static func followDue(held: String, bridge: DesktopLog.Bridge, desktopOrg: String?) -> Bool {

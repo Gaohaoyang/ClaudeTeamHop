@@ -29,6 +29,8 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   weekly limit, after a 60-second notice that can be cancelled from the menu. A model's own
   weekly limit counts as a weekly limit: a team whose Fable week is used up is left even when
   its whole week is far from full, and a team is switched to only when both weeks have room.
+  When Desktop's team menu closes before the target could be pressed (a click anywhere closes
+  it), the menu is opened once more; a switch that still fails is tried again 2 minutes later.
   Turn it off with "到阈值自动切换" in the menu.
 - An automatic switch waits for sessions that are in the middle of a turn: a switch cuts a
   running turn off, throws its work away and loses its queued messages. It looks again every

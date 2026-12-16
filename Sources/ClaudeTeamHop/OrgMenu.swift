@@ -79,7 +79,7 @@ enum OrgMenu {
         if let b = waitFor(min(wait, 6), { menuButton(roots(), names: names) }) { return b }
         // A collapsed sidebar hides the menu; open it and look again.
         if let opener = AX.first(in: roots(), { AX.role($0) == "AXButton" && sidebarOpeners.contains(AX.label($0)) }) {
-            AX.press(opener)
+            _ = AX.press(opener)
         }
         return waitFor(max(wait - 6, 2)) { menuButton(roots(), names: names) }
     }
@@ -92,7 +92,7 @@ enum OrgMenu {
             Log.info("discover: 没有带子菜单的项；看到 \(menuItems(roots()).map { AX.label($0) + "/" + String(describing: AX.attr($0, "AXHasPopup")) })")
             closeMenus(pid); return nil
         }
-        AX.press(trigger)
+        _ = AX.press(trigger)
         let found = waitFor(4) { () -> [String]? in
             let n = menuItems(roots()).compactMap { orgName(AX.label($0)) }
             return n.isEmpty ? nil : n
@@ -113,7 +113,7 @@ enum OrgMenu {
             }
             if (AX.attr(button, "AXExpanded") as? Bool) == true,
                waitFor(2, { menuItems(roots()).isEmpty ? nil : true }) != nil { return true }
-            AX.press(button)
+            _ = AX.press(button)
             if waitFor(3, { menuItems(roots()).isEmpty ? nil : true }) != nil { return true }
             Log.info("team 菜单第 \(i + 1) 次没弹出来，重试")
             Thread.sleep(forTimeInterval: 1.5)
@@ -123,6 +123,16 @@ enum OrgMenu {
 
     static let confirmLabels: Set<String> = ["Switch organization", "Switch organisation", "切换组织"]
 
+    /// After the target was not found in the open menu: whether to open the menu once more.
+    /// A menu that shows nothing at all was closed under us (a click or a key anywhere closes
+    /// it); one that shows other teams really lacks the target.
+    static func retryAfterMiss(seen: [String], attempt: Int) -> Bool { seen.isEmpty && attempt < 2 }
+
+    static func missText(_ target: String, seen: [String]) -> String {
+        seen.isEmpty ? "team 菜单打开后又关掉了（可能被一次点击或按键关掉），没点到「\(target)」"
+                     : "菜单里没有「\(target)」，只看到：\(seen.joined(separator: " / "))"
+    }
+
     static func switchTo(_ target: String, names: [String], app: AXUIElement, pid: pid_t,
                          roots: () -> [AXUIElement], waitForButton: TimeInterval = 20) -> MenuOutcome {
         guard let button = findButton(names: names, roots: roots, wait: waitForButton) else {
@@ -130,19 +140,24 @@ enum OrgMenu {
         }
         let current = clean(AX.label(button))
         if isCurrent(current, target) { return .alreadyThere }
-        guard openMenu(names: names, roots: roots) else { return .failed("team 菜单按了 4 次都没弹出来") }
-
-        var hit = waitFor(1.5) { orgItem(roots(), target) }
-        if hit == nil, let trigger = waitFor(4, { submenuTrigger(roots()) }) {
-            AX.press(trigger)
-            hit = waitFor(3) { orgItem(roots(), target) }
-        }
-        guard let hit else {
+        var found: AXUIElement?
+        var attempt = 1
+        while found == nil {
+            guard openMenu(names: names, roots: roots) else { return .failed("team 菜单按了 4 次都没弹出来") }
+            found = waitFor(1.5) { orgItem(roots(), target) }
+            if found == nil, let trigger = waitFor(4, { submenuTrigger(roots()) }) {
+                _ = AX.press(trigger)
+                found = waitFor(3) { orgItem(roots(), target) }
+            }
+            if found != nil { break }
             let seen = menuItems(roots()).map(AX.label)
             closeMenus(pid)
-            return .failed("菜单里没有「\(target)」，只看到：\(seen.joined(separator: " / "))")
+            guard retryAfterMiss(seen: seen, attempt: attempt) else { return .failed(missText(target, seen: seen)) }
+            Log.info("team 菜单打开后又关掉了（可能被一次点击或按键关掉），再开一次")
+            attempt += 1
+            Thread.sleep(forTimeInterval: 0.8)
         }
-        guard AX.press(hit) else { return .failed("按不下菜单项 \(target)") }
+        guard let hit = found, AX.press(hit) else { return .failed("按不下菜单项 \(target)") }
         // Desktop asks first when leaving an org with open terminals or running sessions
         // ("Switch to X? … drafts will be deleted"); the user chose to confirm it automatically.
         if let confirm = waitFor(4, every: 0.3, {

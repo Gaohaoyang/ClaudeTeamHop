@@ -30,7 +30,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var checking = false
     private var pendingTimer: Timer?
     private var pollTimer: Timer?
-    private var lastSwitchAt: Date?
+    /// No automatic switch starts before this (see `Switcher.autoCooldown`).
+    private var noAutoSwitchBefore: Date?
     private var snoozeUntil: Date?
     private var lastNoTargetNotice: Date?
     private var resetting = false
@@ -47,7 +48,6 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// How long to leave Chrome alone after each failed try to move it; then it gives up.
     static let followRetry: [TimeInterval] = [60, 300, 900]
 
-    static let cooldown: TimeInterval = 20 * 60
     static let grace: TimeInterval = 60
     /// How often a waiting switch looks again at what is running.
     static let recheck: TimeInterval = 15
@@ -163,7 +163,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func evaluate(_ cfg: Config) {
         guard cfg.autoSwitch ?? true, !busy, pending == nil, let snap = snapshot, let reason = snap.leaveReason else { return }
-        if let t = lastSwitchAt, Date().timeIntervalSince(t) < Self.cooldown { return }
+        if let t = noAutoSwitchBefore, Date() < t { return }
         if let s = snoozeUntil, Date() < s { return }
         // A free reset of this team comes first: it interrupts no session and moves nothing.
         // With that turned off in the config, the notice says that there is one, and using it
@@ -362,7 +362,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         options.trigger = trigger
         background(label) {
             let r = Switcher.run(to: team, cfg: cfg, options: options)
-            DispatchQueue.main.async { self.lastSwitchAt = Date() }
+            let quiet = Switcher.autoCooldown(desktopOk: r.desktopOk)
+            if !r.desktopOk { Log.info("这次没切成，\(mmss(quiet)) 后如果还在阈值上会再自动试一次") }
+            DispatchQueue.main.async { self.noAutoSwitchBefore = Date().addingTimeInterval(quiet) }
             if r.desktopOk && !r.chromeOk, let uuid = r.toOrg, r.chrome.contains("没跟上") || r.chrome.contains("没切成") {
                 Log.info("扩展没跟上，重启 Chrome 强制切换")
                 let ok = Chrome.forceOrg(uuid, cfg: cfg) && Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 60)

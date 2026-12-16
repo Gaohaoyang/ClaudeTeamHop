@@ -101,7 +101,7 @@ enum Chrome {
     /// Closes the window ClaudeTeamHop opened with its close button.
     static func closeWindow(_ window: AXUIElement) {
         if let b = AX.attr(window, kAXCloseButtonAttribute) {
-            AX.press(b as! AXUIElement)
+            _ = AX.press(b as! AXUIElement)
         } else {
             Log.info("claude.ai 窗口没有关闭按钮，留着没关")
         }
