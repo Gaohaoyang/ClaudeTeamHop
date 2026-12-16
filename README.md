@@ -10,12 +10,17 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   shows is usage, the same way round as Claude's own usage page.
   While a switch is due the title names the team it goes to, e.g. `→ CE2`. Set `"short"` on a
   team in the config to pick other letters.
-- Clicking it opens a panel: when the next switch is due and which team it goes to, a 24-hour
-  forecast of which team is in use when at the current pace, and every team with its role
-  (当前 current, 下一个 next, 可用 can be switched to, 等恢复 waiting for a limit to reset), how
-  much of its 5-hour window and week is used, when a team that is waiting comes back, the core
-  connectors it is missing (marking the ones the team has not opened to you), and a button for
-  every command. Nothing is cut short: long names and lists wrap. Click a team to switch to it
+- Clicking it opens a panel: what happens next and when, a timetable of the next 24 hours at
+  the current pace (one line per change with its time: a free reset that keeps the team, a
+  switch and the team it goes to, or a stretch with no team to switch to and when it ends; the
+  first three changes are listed and the rest counted), and every team with its role (当前 current, 下一个 next,
+  可用 can be switched to, 等恢复 waiting for a limit to reset), how much of its 5-hour window
+  and week is used, when a team that is waiting comes back, and the core connectors it is
+  missing (marking the ones the team has not opened to you). The timetable follows the app's
+  own rules at the threshold, so the team marked 下一个 is the one it switches to, which can be
+  a team that is still waiting now and is back by then. At the bottom are two switches
+  (automatic switching, start at login), a button that refreshes the usage, and the tools used
+  now and then. Nothing is cut short: long names and lists wrap. Click a team to switch to it
   (after a confirmation). The pace is measured from the last hour of usage readings, or taken
   as the window's average until there are enough. The panel is ink on paper in light and dark
   mode; color is kept for how much of a limit is used (sage, ochre from 70%, clay from 90%).

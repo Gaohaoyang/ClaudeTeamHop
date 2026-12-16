@@ -33,7 +33,22 @@ struct UsageSample: Codable, Equatable {
     var week: Double
 }
 
-/// One stretch of the forecast: a team holding the baton from `start` to `end`.
+/// How a team comes to be in use in a stretch of the forecast.
+enum LegStart: Equatable {
+    /// It is the team in use now.
+    case now
+    case switched
+    /// It stays in use: its free reset is used at the threshold instead of a switch.
+    case reset
+    /// Switched to, and its free reset used there, as no team can be switched to as it is.
+    case switchedAndReset
+    /// It stays in use over the threshold: there is no team to switch to and no reset to use.
+    case stuck
+    /// It was left waiting like that, and its own limit has reset.
+    case resumed
+}
+
+/// One stretch of the forecast: a team in use from `start` to `end`.
 struct Leg: Equatable {
     var org: String
     var name: String
@@ -41,19 +56,23 @@ struct Leg: Equatable {
     var end: Date
     /// The limit that ends it ("5 小时到 90%"); nil when the forecast stops before it is reached.
     var why: String? = nil
+    var how: LegStart = .now
 }
 
 struct Forecast: Equatable {
     var legs: [Leg]
-    /// When no team is left to take the baton (nil: not within the horizon).
+    /// When there is first no team to switch to (nil: not within the horizon). The forecast goes
+    /// on after it: the stretch is a leg that starts as `.stuck`.
     var runsOutAt: Date?
 }
 
 enum Race {
     // MARK: lineup
 
-    static func lineup(_ snap: Snapshot, policy: Policy, order: [String], now: Date = Date()) -> [Runner] {
-        let next = snap.next?.orgUuid ?? snap.resetFallback?.orgUuid
+    /// `next` names the team that is switched to next when the forecast knows it; without it
+    /// that is the team that would be picked right now.
+    static func lineup(_ snap: Snapshot, policy: Policy, order: [String], now: Date = Date(), next: String? = nil) -> [Runner] {
+        let next = next ?? snap.next?.orgUuid ?? snap.resetFallback?.orgUuid
         let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         let sorted = snap.usages.enumerated().sorted { a, b in
             (rank[a.element.orgUuid] ?? order.count + a.offset) < (rank[b.element.orgUuid] ?? order.count + b.offset)
@@ -67,11 +86,10 @@ enum Race {
             }
             r.fiveUsed = u.fiveHour.map { min(100, $0.utilization) }
             r.weekUsed = u.sevenDay == nil && u.modelPeak == nil ? nil : min(100, u.weeklyPeak)
-            if u.orgUuid == snap.current { r.role = .running }
-            else if u.orgUuid == next { r.role = .next }
-            else if policy.eligible(u) { r.role = .ready }
-            else {
-                r.role = .bench
+            if u.orgUuid == snap.current { r.role = .running; return r }
+            r.role = u.orgUuid == next ? .next : policy.eligible(u) ? .ready : .bench
+            // The next team can be one that is still waiting for a limit: say what and until when.
+            if !policy.eligible(u) {
                 r.why = holding(u, policy: policy)
                 r.back = backAt(u, policy: policy)
             }
@@ -131,6 +149,19 @@ enum Race {
         return f.string(from: date)
     }
 
+    /// "14:05", "明天 02:10", "12月19日 09:00": the time of day, with the day when it is not today.
+    static func time(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let text = clock(date, now: now, calendar: calendar)
+        return text.hasPrefix("今天 ") ? String(text.dropFirst(3)) : text
+    }
+
+    /// "18:45–19:00", "明天 02:55–06:00": a stretch of time, naming its day once.
+    static func span(_ from: Date, _ to: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let a = time(from, now: now, calendar: calendar), b = time(to, now: now, calendar: calendar)
+        let day = a.split(separator: " ").dropLast().joined(separator: " ")
+        return a + "–" + (!day.isEmpty && b.hasPrefix(day + " ") ? String(b.dropFirst(day.count + 1)) : b)
+    }
+
     // MARK: burn rate
 
     /// Points per hour of the 5-hour window and of the tighter week, measured over the latest run
@@ -174,51 +205,106 @@ enum Race {
 
     // MARK: forecast
 
-    /// Who holds the baton when, if every team is used at `rate` once it runs: each runs until its
-    /// 5 hours reach the switch threshold or its week does, then the best team that could be
-    /// switched to then takes over (fewer missing connectors, then more of the week left, then
-    /// more of the 5 hours). Windows reset at their reset times, and a 5-hour window that starts
-    /// while a team runs resets 5 hours later.
+    /// Which team is in use when, if the team in use is used at `rate`: it runs until its 5 hours
+    /// or a week reach the switch threshold, and then what the app does at the threshold happens,
+    /// decided by the same rules: its free reset is used and it stays, or the best team that
+    /// can be switched to takes over, or one whose free reset makes it usable does. When none of
+    /// that can be done the team stays in use over the threshold until one of them can, or until
+    /// its own limit resets. Windows reset at their reset times, and a 5-hour window that starts
+    /// while a team runs resets 5 hours later. A team's free reset is counted on once.
     static func forecast(_ usages: [OrgUsage], current: String, rate: (five: Double, week: Double), policy: Policy,
-                         missing: [String: [String]], now: Date, horizon: TimeInterval = 24 * 3600,
-                         step: TimeInterval = 60) -> Forecast {
-        struct State { var name: String; var five: Double; var fiveReset: Date?; var week: Double; var weekReset: Date? }
-        var st: [String: State] = [:]
-        for u in usages where u.error == nil {
-            let tight = u.modelPeak.flatMap { m in m.utilization > (u.sevenDay?.utilization ?? 0) ? m : nil }
-            st[u.orgUuid] = State(name: u.name, five: u.fiveHour?.utilization ?? 0, fiveReset: u.fiveHour?.resetsAt,
-                                  week: u.weeklyPeak, weekReset: tight?.resetsAt ?? u.sevenDay?.resetsAt)
+                         missing: [String: [String]], pagesHere: [String: Int] = [:], useFreeReset: Bool = true, now: Date,
+                         horizon: TimeInterval = 24 * 3600, step: TimeInterval = 60) -> Forecast {
+        var teams = usages.filter { $0.error == nil }.map { u -> OrgUsage in
+            var u = u
+            if u.fiveHour == nil { u.fiveHour = UsageWindow(utilization: 0, resetsAt: nil) }
+            if u.sevenDay == nil { u.sevenDay = UsageWindow(utilization: 0, resetsAt: nil) }
+            return u
         }
-        guard st[current] != nil else { return Forecast(legs: [], runsOutAt: nil) }
+        guard var at = teams.firstIndex(where: { $0.orgUuid == current }) else { return Forecast(legs: [], runsOutAt: nil) }
         let end = now.addingTimeInterval(horizon)
         var legs: [Leg] = []
-        var runner = current, start = now, t = now
+        var start = now, t = now, how = LegStart.now
+        var runsOutAt: Date?
         while t < end {
             t = min(end, t.addingTimeInterval(step))
-            for k in st.keys {
-                if let r = st[k]!.fiveReset, t >= r { st[k]!.five = 0; st[k]!.fiveReset = nil }
-                if let r = st[k]!.weekReset, t >= r { st[k]!.week = 0; st[k]!.weekReset = nil }
+            for i in teams.indices { teams[i].roll(to: t) }
+            teams[at].use(rate, hours: step / 3600, at: t)
+            let u = teams[at]
+            let why = leaves(u, policy: policy)
+            let stuck = how == .stuck
+            if why == nil, !stuck { continue }
+            // What the app does at the threshold, or as soon as it can after it.
+            var next: (at: Int, how: LegStart)?
+            if why == nil {
+                next = (at, .resumed)
+            } else if useFreeReset, case .use(let grant, let five, let weekly) = policy.resetVerdict(u) {
+                teams[at].takeReset(grant, five: five, weekly: weekly)
+                next = (at, .reset)
+            } else if let pick = policy.best(teams, current: u.orgUuid, missing: missing, pagesHere: pagesHere),
+                      let i = teams.firstIndex(where: { $0.orgUuid == pick.orgUuid }) {
+                next = (i, .switched)
+            } else if useFreeReset, let fb = policy.resetFallback(teams, current: u.orgUuid, missing: missing),
+                      let i = teams.firstIndex(where: { $0.orgUuid == fb.orgUuid }) {
+                teams[i].takeReset(fb.grant, five: fb.fiveHourAfter, weekly: fb.weeklyAfter)
+                next = (i, .switchedAndReset)
             }
-            var s = st[runner]!
-            if s.fiveReset == nil && rate.five > 0 { s.fiveReset = t.addingTimeInterval(5 * 3600) }
-            s.five += rate.five * step / 3600
-            s.week += rate.week * step / 3600
-            st[runner] = s
-            guard s.five >= policy.fiveHourSwitchAt || s.week >= policy.weeklySwitchAt else { continue }
-            let why = s.five >= policy.fiveHourSwitchAt ? "5 小时到 \(Int(policy.fiveHourSwitchAt))%" : "周到 \(Int(policy.weeklySwitchAt))%"
-            legs.append(Leg(org: runner, name: s.name, start: start, end: t, why: why))
-            let pick = st.filter { $0.key != runner && $0.value.five < policy.targetFiveHourMax && $0.value.week < policy.targetWeeklyMax }
-                .min { a, b in
-                    let ma = missing[a.key]?.count ?? 0, mb = missing[b.key]?.count ?? 0
-                    if ma != mb { return ma < mb }
-                    if abs(a.value.week - b.value.week) > 1 { return a.value.week < b.value.week }
-                    return a.value.five < b.value.five
-                }
-            guard let pick else { return Forecast(legs: legs, runsOutAt: t) }
-            runner = pick.key
+            if next == nil, stuck { continue }
+            legs.append(Leg(org: u.orgUuid, name: u.name, start: start, end: t, why: stuck ? nil : why, how: how))
             start = t
+            if next == nil, runsOutAt == nil { runsOutAt = t }
+            (at, how) = next ?? (at, .stuck)
         }
-        legs.append(Leg(org: runner, name: st[runner]!.name, start: start, end: end))
-        return Forecast(legs: legs, runsOutAt: nil)
+        legs.append(Leg(org: teams[at].orgUuid, name: teams[at].name, start: start, end: end, how: how))
+        return Forecast(legs: legs, runsOutAt: runsOutAt)
+    }
+
+    /// The limit at the switch threshold, as the forecast words it ("5 小时到 90%").
+    private static func leaves(_ u: OrgUsage, policy: Policy) -> String? {
+        if let w = u.fiveHour, w.utilization >= policy.fiveHourSwitchAt { return "5 小时到 \(Int(policy.fiveHourSwitchAt))%" }
+        if let w = u.sevenDay, w.utilization >= policy.weeklySwitchAt { return "周到 \(Int(policy.weeklySwitchAt))%" }
+        if let m = u.modelPeak, m.utilization >= policy.weeklySwitchAt { return "\(m.name) 周到 \(Int(policy.weeklySwitchAt))%" }
+        return nil
+    }
+}
+
+/// How a team's usage moves in the forecast.
+private extension OrgUsage {
+    /// Empties the windows that have reset by `t`.
+    mutating func roll(to t: Date) {
+        if let r = fiveHour?.resetsAt, t >= r { fiveHour = UsageWindow(utilization: 0, resetsAt: nil) }
+        if let r = sevenDay?.resetsAt, t >= r { sevenDay = UsageWindow(utilization: 0, resetsAt: nil) }
+        guard var m = models else { return }
+        for i in m.indices where m[i].resetsAt.map({ t >= $0 }) == true {
+            m[i].utilization = 0
+            m[i].resetsAt = nil
+        }
+        models = m
+    }
+
+    /// Being the team in use for `hours`. A model's own week is taken to fill as fast as the
+    /// whole week: the measured rate is that of the fuller of the two.
+    mutating func use(_ rate: (five: Double, week: Double), hours: Double, at t: Date) {
+        if fiveHour?.resetsAt == nil, rate.five > 0 { fiveHour?.resetsAt = t.addingTimeInterval(5 * 3600) }
+        // A limit that is used up stops there: nothing more can be used of it.
+        let five = min(100, (fiveHour?.utilization ?? 0) + rate.five * hours)
+        let week = min(100, (sevenDay?.utilization ?? 0) + rate.week * hours)
+        fiveHour?.utilization = five
+        sevenDay?.utilization = week
+        guard var m = models else { return }
+        for i in m.indices { m[i].utilization = min(100, m[i].utilization + rate.week * hours) }
+        models = m
+    }
+
+    /// Its free reset used: the limits go to what `Policy.resetVerdict` says they will be, and
+    /// the reset is gone.
+    mutating func takeReset(_ grant: ResetGrant, five: Double, weekly: Double) {
+        fiveHour = UsageWindow(utilization: five, resetsAt: grant.clears.contains("five_hour") ? nil : fiveHour?.resetsAt)
+        sevenDay?.utilization = weekly
+        if grant.clears.contains("seven_day_overage_included"), var m = models {
+            for i in m.indices { m[i].utilization = 0 }
+            models = m
+        }
+        reset?.usableId = nil
     }
 }

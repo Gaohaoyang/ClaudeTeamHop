@@ -29,6 +29,8 @@ struct PanelState {
 
 enum PanelFill {
     static let horizon: TimeInterval = 24 * 3600
+    /// How many changes the timetable lists; the rest are counted in its last line.
+    static let maxSteps = 3
 
     static func fill(_ m: PanelModel, _ s: PanelState, cfg: Config, now: Date = Date()) {
         let policy = cfg.policy
@@ -40,16 +42,24 @@ enum PanelFill {
         var shorts: [String: String] = [:]
         for u in snap?.usages ?? [] { shorts[u.orgUuid] = cfg.shortName(u.name) }
 
-        let lineup = snap.map { Race.lineup($0, policy: policy, order: cfg.teams.compactMap(\.orgUuid), now: now) } ?? []
         let cur = snap?.currentUsage
         let measured = cur.flatMap { Race.rate(s.samples, org: $0.orgUuid, now: now) }
         let rate = measured ?? cur.flatMap { $0.error == nil ? Race.windowRate($0, now: now) : nil }
+        let auto = cfg.autoSwitch ?? true
         let forecast: Forecast? = {
             guard let snap, let current = snap.current, let rate, cur?.error == nil else { return nil }
-            return Race.forecast(snap.usages, current: current, rate: rate, policy: policy, missing: snap.missing, now: now, horizon: horizon)
+            return Race.forecast(snap.usages, current: current, rate: rate, policy: policy, missing: snap.missing, pagesHere: snap.pagesHere,
+                                 useFreeReset: cfg.useFreeReset ?? true, now: now, horizon: horizon)
         }()
         let first = forecast?.legs.first
-        let auto = cfg.autoSwitch ?? true
+        let second = forecast?.legs.dropFirst().first
+        // The team the timetable switches to first. The list marks it as the next one; with a
+        // switch due or the threshold reached, the next one is the app's pick of the moment.
+        let taker: Leg? = auto && s.pending == nil && !s.busy && snap?.leaveReason == nil
+            ? forecast?.legs.dropFirst().first { $0.how == .switched || $0.how == .switchedAndReset } : nil
+        let lineup = snap.map { Race.lineup($0, policy: policy, order: cfg.teams.compactMap(\.orgUuid), now: now, next: taker?.org) } ?? []
+        func time(_ d: Date) -> String { Race.time(d, now: now) }
+        func away(_ d: Date) -> String { "\(Race.until(d.timeIntervalSince(now)))后" }
 
         // Headline: what happens next and when.
         var head = "正在读取用量…", sub = ""
@@ -82,20 +92,30 @@ enum PanelFill {
                 head = auto ? "已到切换阈值，但没有可切换的 team" : "已到切换阈值"
                 sub = auto ? "\(reason)；\(snap.nextText)" : "\(reason)；自动切换已关"
             } else if let first, let why = first.why {
-                head = "\(Race.until(first.end.timeIntervalSince(now)))后切换"
                 let who = short(cur.orgUuid)
-                if case .use = policy.resetVerdict(cur), cfg.useFreeReset ?? true {
-                    sub = "\(who) \(why) 时先用它的免费重置"
-                } else if let taker = forecast?.legs.dropFirst().first {
-                    sub = "\(who) \(why) 时切到 \(short(taker.org))"
-                } else {
-                    sub = "\(who) \(why) 时没有可切换的 team"
+                if !auto {
+                    head = "\(away(first.end))到切换阈值"
+                    sub = "\(who) \(why)"
+                } else if let second {
+                    switch second.how {
+                    case .stuck:
+                        head = "\(away(first.end))没有可切换的 team"
+                        sub = "\(who) \(why) 时要等额度恢复，"
+                            + (second.end < now.addingTimeInterval(horizon) ? "预计 \(time(second.end)) 有 team 可用" : "24 小时内都没有 team 可用")
+                    case .reset:
+                        head = "\(away(first.end))用免费重置"
+                        sub = "\(who) \(why) 时先重置，不切 team"
+                    case .switchedAndReset:
+                        head = "\(away(first.end))切换"
+                        sub = "\(who) \(why) 时切到 \(short(second.org))，并用它的免费重置"
+                    default:
+                        head = "\(away(first.end))切换"
+                        sub = "\(who) \(why) 时切到 \(short(second.org))"
+                    }
                 }
-            } else if first != nil {
-                head = "24 小时内不用切换"
-                sub = rate.map { "按当前速度：5 小时用量每小时 +\(Int($0.five.rounded()))%" } ?? ""
             } else {
-                head = "正在估算用量速度…"
+                // Nothing is coming within the day, or there is no speed to go by yet.
+                head = first != nil ? "24 小时内不用切换" : "正在估算用量速度…"
                 let five = cur.fiveHour.map { "5 小时 \(Int(min(100, $0.utilization).rounded()))%" } ?? "5 小时 –"
                 sub = "\(cur.name) 已用：\(five) · 周 \(Int(min(100, cur.weeklyPeak).rounded()))%"
             }
@@ -127,46 +147,91 @@ enum PanelFill {
         m.status = status
         m.updated = snap.map { Log.stamp($0.at).suffix(8).prefix(5) + " 更新" } ?? ""
 
-        // Forecast strip over the next 24 hours.
-        var bars: [LegBar] = []
-        if let forecast {
-            let roles = Dictionary(lineup.map { ($0.orgUuid, $0.role) }, uniquingKeysWith: { a, _ in a })
-            for (i, leg) in forecast.legs.enumerated() {
-                let f = leg.end.timeIntervalSince(leg.start) / horizon
-                let range = "\(short(leg.org)) \(Race.clock(leg.start, now: now)) – \(Race.clock(leg.end, now: now))" + (leg.why.map { "，\($0)" } ?? "")
-                bars.append(LegBar(id: i, short: short(leg.org), fraction: f, shade: Palette.shade(roles[leg.org] ?? .ready), range: range))
-            }
-            if let out = forecast.runsOutAt {
-                bars.append(LegBar(id: bars.count, short: "无可用", fraction: now.addingTimeInterval(horizon).timeIntervalSince(out) / horizon,
-                                   shade: 0, range: "\(Race.clock(out, now: now)) 起没有可用的 team", idle: true))
-                m.forecastText = "按当前速度，额度可用到 \(Race.clock(out, now: now))"
+        // The timetable for the next 24 hours.
+        var steps: [PlanStep] = []
+        var planNote = "", planEnd = "", planGap = false
+        let until = time(now.addingTimeInterval(horizon))
+        if let forecast, let first, let cur, let rate {
+            steps.append(PlanStep(id: 0, kind: .now, time: "现在", text: "在用 \(cur.name)", away: "", why: ""))
+            let later = Array(forecast.legs.dropFirst())
+            if !auto {
+                if let why = first.why {
+                    steps.append(PlanStep(id: 1, kind: .alert, time: time(first.end), text: "\(why)，自动切换已关，不会自动切",
+                                          away: away(first.end), why: ""))
+                } else {
+                    planEnd = "到 \(until) 都不到切换阈值"
+                }
             } else {
-                m.forecastText = "按当前速度，24 小时内额度都够用"
+                for (i, leg) in later.prefix(maxSteps).enumerated() {
+                    let before = forecast.legs[i]
+                    var kind = PlanStep.Kind.change
+                    let text: String
+                    switch leg.how {
+                    case .reset: text = "用免费重置，继续用 \(leg.name)"; kind = .reset
+                    case .resumed: text = "\(leg.name) 的额度恢复，继续用"; kind = .reset
+                    case .stuck: text = "没有可切换的 team，要等额度恢复"; kind = .alert
+                    case .switchedAndReset: text = "切到 \(leg.name)，并用它的免费重置"
+                    default: text = "切到 \(leg.name)"
+                    }
+                    let why = before.how == .stuck ? "\(leg.name) 的额度恢复" : "\(before.name) \(before.why ?? "")"
+                    steps.append(PlanStep(id: i + 1, kind: kind, time: time(leg.start), text: text, away: away(leg.start), why: why))
+                }
+                let rest = later.dropFirst(maxSteps)
+                let more = rest.filter { $0.how == .switched || $0.how == .switchedAndReset }.count
+                if let gap = rest.first(where: { $0.how == .stuck }) {
+                    let span = gap.end < now.addingTimeInterval(horizon) ? "\(Race.span(gap.start, gap.end, now: now)) 没有可切换的 team"
+                                                                        : "\(time(gap.start)) 起没有可切换的 team"
+                    planEnd = (more > 0 ? "之后还会再切换 \(more) 次；" : "之后 ") + span
+                    planGap = true
+                } else if !rest.isEmpty {
+                    planEnd = (more > 0 ? "之后还会再切换 \(more) 次，" : "之后") + "到 \(until) 额度都够用"
+                } else if later.last?.how != .stuck {
+                    planEnd = later.isEmpty ? "到 \(until) 都不用切换" : "之后到 \(until) 额度都够用"
+                }
             }
-            if measured == nil { m.forecastText += "（按窗口平均速度估）" }
-        } else {
-            m.forecastText = cur == nil ? "切换预测" : "切换预测：还没有足够的用量数据"
+            if rate.five < 0.5 {
+                planNote = "最近没有用量"
+            } else {
+                planNote = (measured != nil ? "按最近的速度估算：5 小时额度每小时用 " : "按这个 5 小时窗口的平均速度估算：每小时用 ") + "\(Int(rate.five.rounded()))%"
+            }
+        } else if cur != nil {
+            planNote = "还没有足够的用量数据，过几分钟就能估出来"
         }
-        m.legs = bars
-        m.forecastEnd = Race.clock(now.addingTimeInterval(horizon), now: now)
+        m.steps = steps
+        m.planNote = planNote
+        m.planEnd = planEnd
+        m.planEndAlert = planGap
 
         // The list.
         m.rows = lineup.map { r in
             var parts: [String] = []
             switch r.role {
             case .running:
-                if let first, let why = first.why { parts.append("\(why)还有 \(Race.until(first.end.timeIntervalSince(now)))") }
+                if let first, let why = first.why {
+                    parts.append("\(why)还有 \(Race.until(first.end.timeIntervalSince(now)))")
+                    if auto, second?.how == .reset { parts.append("到时先重置") }
+                }
                 else if first != nil { parts.append("24 小时内不到阈值") }
                 else if let why = r.why { parts.append(why) }
             case .next:
-                parts.append(snap?.next == nil ? "备选：切过去后用它的免费重置" : "到阈值时切到这里")
+                if let taker, taker.org == r.orgUuid {
+                    parts.append("预计 \(time(taker.start)) 切到这里" + (taker.how == .switchedAndReset ? "，并用它的免费重置" : ""))
+                    if let back = r.back, back > now { parts.append("\(Race.until(back.timeIntervalSince(now)))后恢复") }
+                } else if snap?.next == nil {
+                    parts.append("备选：切过去后用它的免费重置")
+                } else if auto, cfg.useFreeReset ?? true, s.pending == nil, let cur, case .use = policy.resetVerdict(cur) {
+                    parts.append("免费重置用过后，再到阈值时切到这里")
+                } else {
+                    parts.append("到阈值时切到这里")
+                }
             case .ready:
                 parts.append("可以切换")
             case .bench:
                 if let back = r.back { parts.append("\(Race.until(back.timeIntervalSince(now)))后恢复") }
                 if let why = r.why { parts.append(why) }
             }
-            if r.freeResets > 0, r.role != .bench || r.why != "读不到用量" { parts.append("免费重置 \(r.freeResets) 次") }
+            let resetSaid = r.role == .running && auto && second?.how == .reset && first?.why != nil
+            if r.freeResets > 0, !resetSaid, r.role != .bench || r.why != "读不到用量" { parts.append("免费重置 \(r.freeResets) 次") }
             if let mi = snap?.missing[r.orgUuid], !mi.isEmpty { parts.append("缺 " + Snapshot.label(mi, blocked: snap?.blocked[r.orgUuid])) }
             if let p = snap?.pagesLabel(r.orgUuid) { parts.append(p) }
             return PanelRow(org: r.orgUuid, name: r.name, short: shorts[r.orgUuid] ?? r.name, role: r.role,
@@ -221,7 +286,7 @@ enum PanelDemo {
                             sevenDay: UsageWindow(utilization: week, resetsAt: now.addingTimeInterval(weekIn * 3600)), error: nil, fetchedAt: now,
                             reset: offer, models: [ModelLimit(name: "Fable", utilization: fable, resetsAt: now.addingTimeInterval(fableIn * 3600))])
         }
-        let usages = [team("Atlas", five: 62, week: 35, fable: 30, fiveIn: 2.2),
+        let usages = [team("Atlas", five: 62, week: 35, fable: 30, fiveIn: 2.2, resets: 1),
                       team("Borealis", five: 4, week: 22, fable: 18, fiveIn: 4.8),
                       team("Cirrus", five: 0, week: 41, fable: 40, resets: 1),
                       team("Delta", five: 0, week: 51, fable: 88, fableIn: 27),
@@ -233,8 +298,8 @@ enum PanelDemo {
         snap.next = policy.best(usages, current: "demo-Atlas", missing: snap.missing)
         var st = PanelState()
         st.snap = snap
-        st.samples = [UsageSample(at: now.addingTimeInterval(-50 * 60), org: "demo-Atlas", five: 47, week: 33),
-                      UsageSample(at: now.addingTimeInterval(-25 * 60), org: "demo-Atlas", five: 54, week: 34),
+        st.samples = [UsageSample(at: now.addingTimeInterval(-50 * 60), org: "demo-Atlas", five: 40, week: 34.6),
+                      UsageSample(at: now.addingTimeInterval(-25 * 60), org: "demo-Atlas", five: 51, week: 34.8),
                       UsageSample(at: now, org: "demo-Atlas", five: 62, week: 35)]
         st.lastStatus = "✓ 刚用掉 Ember 的免费重置：5 小时 96% → 0%"
         st.loginOn = true

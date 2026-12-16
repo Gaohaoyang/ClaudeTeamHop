@@ -24,16 +24,6 @@ enum Palette {
     static let clay = pair(0xB5603C, 0xDB8C69)
     static let slate = pair(0x51697D, 0x9DB2C4)
 
-    /// How dark a team's stretch of the forecast is: the current team is solid ink, later ones fade.
-    static func shade(_ r: RaceRole) -> Double {
-        switch r {
-        case .running: return 0.88
-        case .next: return 0.30
-        case .ready: return 0.17
-        case .bench: return 0.09
-        }
-    }
-
     /// Sage while little is used, ochre from 70%, clay from 90%.
     static func used(_ used: Double) -> NSColor { used >= 90 ? clay : used >= 70 ? ochre : sage }
 }
@@ -53,17 +43,27 @@ struct PanelRow: Identifiable, Equatable {
     var detail: String
 }
 
-/// A strip of the forecast: the stretch one team is in use.
-struct LegBar: Identifiable, Equatable {
+/// One line of the timetable: what happens when.
+struct PlanStep: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case now
+        /// A switch to another team.
+        case change
+        /// The team's free reset is used and it stays in use.
+        case reset
+        /// Something that needs the user: no team left, or automatic switching is off.
+        case alert
+    }
     var id: Int
-    var short: String
-    var fraction: Double
-    /// How dark the strip is, 0…1 of ink.
-    var shade: Double
-    /// "Borealis 今天 13:00 – 明天 02:10，5 小时到 90%", for the tooltip.
-    var range = ""
-    /// No team can be used in this stretch.
-    var idle = false
+    var kind: Kind
+    /// "现在", "15:19", "明天 02:10".
+    var time: String
+    /// "切到 Borealis Team".
+    var text: String
+    /// "1 小时 34 分后".
+    var away: String
+    /// The limit that brings it about, for the tooltip: "Atlas Team 5 小时到 90%".
+    var why: String
 }
 
 /// A switch or reset that is about to happen, or a switch waiting for sessions.
@@ -98,9 +98,14 @@ final class PanelModel: ObservableObject {
     @Published var banner: Banner?
     @Published var status = ""
     @Published var updated = ""
-    @Published var legs: [LegBar] = []
-    @Published var forecastText = ""
-    @Published var forecastEnd = ""
+    /// The timetable: the team in use now, then each change that is coming, in order.
+    @Published var steps: [PlanStep] = []
+    /// What the timetable goes by ("按最近的速度估算：5 小时额度每小时用 18%").
+    @Published var planNote = ""
+    /// What comes after its last line ("之后到 明天 13:29 额度都够用").
+    @Published var planEnd = ""
+    /// That last line says no team is left: it is drawn in the alert color.
+    @Published var planEndAlert = false
     @Published var busy = false
     @Published var autoOn = true
     @Published var loginOn = false
@@ -129,7 +134,7 @@ struct PanelView: View {
             header
             if let b = model.banner { banner(b) }
             Hairline()
-            forecast
+            plan
             Hairline()
             VStack(spacing: 0) {
                 HStack {
@@ -211,47 +216,37 @@ struct PanelView: View {
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(Palette.ochre).opacity(0.32), lineWidth: 1))
     }
 
-    // MARK: forecast
+    // MARK: timetable
 
-    private var forecast: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(model.forecastText).font(.system(size: 11.5, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-            if !model.legs.isEmpty { strip }
-        }
-    }
-
-    private var strip: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            GeometryReader { geo in
-                HStack(spacing: 2) {
-                    ForEach(model.legs) { leg in
-                        ZStack {
-                            if leg.idle {
-                                Rectangle().fill(Color(Palette.ink).opacity(0.05))
-                            } else {
-                                Rectangle().fill(Color(Palette.ink).opacity(leg.shade))
-                            }
-                            if leg.fraction * geo.size.width > 18 {
-                                Text(leg.short)
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundColor(Color(leg.idle ? Palette.mute : leg.shade > 0.45 ? Palette.paper : Palette.ink))
-                                    .lineLimit(1)
-                            }
+    private var plan: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("接下来 24 小时").font(.system(size: 11.5, weight: .medium))
+                Spacer(minLength: 8)
+                Text(model.planNote)
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundColor(Color(Palette.mute))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !model.steps.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(model.steps) { step in
+                        PlanRow(step: step, first: step.id == model.steps.first?.id,
+                                last: step.id == model.steps.last?.id && model.planEnd.isEmpty)
+                    }
+                    if !model.planEnd.isEmpty {
+                        HStack(spacing: 10) {
+                            Rail(top: true, bottom: false, dashed: true) { EmptyView() }
+                            Text(model.planEnd)
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundColor(Color(model.planEndAlert ? Palette.clay : Palette.mute))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
                         }
-                        .help(leg.range)
-                        .frame(width: max(2, leg.fraction * (geo.size.width - CGFloat(model.legs.count) * 2)))
+                        .frame(minHeight: 20)
                     }
                 }
             }
-            .frame(height: 18)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-            HStack {
-                Text("现在")
-                Spacer()
-                Text(model.forecastEnd)
-            }
-            .font(.system(size: 9.5).monospacedDigit())
-            .foregroundColor(Color(Palette.mute))
         }
     }
 
@@ -259,22 +254,29 @@ struct PanelView: View {
 
     private var commands: some View {
         let a = model.actions
-        let items: [(String, String, Bool?, () -> Void, Bool, String)] = [
-            ("bolt.horizontal.circle", "自动切换", model.autoOn, a.toggleAuto, false, "到阈值自动切换：开/关"),
-            ("arrow.clockwise", "刷新用量", nil, a.refresh, false, "立即刷新所有 team 的用量"),
-            ("list.bullet.rectangle", "刷新 team", nil, a.refreshTeams, true, "读 Desktop 的 team 菜单，刷新 team 列表"),
-            ("stethoscope", "查看状态", nil, a.status, true, "Desktop、Chrome 扩展和连接的状态"),
-            ("wrench.and.screwdriver", "一次性准备", nil, a.setup, true, "安装辅助脚本并打开扩展的跟随模式（会重启 Chrome 一次）"),
-            ("arrow.triangle.2.circlepath", "强切 Chrome", nil, a.forceChrome, true, "强制把 Chrome 扩展切到 Desktop 的 team（重启 Chrome）"),
-            ("power", "登录启动", model.loginOn, a.toggleLogin, false, "登录时启动：开/关"),
-            ("doc.text.magnifyingglass", "日志", nil, a.openLogs, false, "打开日志文件夹"),
-            ("slider.horizontal.3", "编辑配置", nil, a.openConfig, false, "打开配置文件"),
-            ("xmark.circle", "退出", nil, a.quit, false, "退出 ClaudeTeamHop"),
+        let tools: [(String, String, () -> Void, Bool, String)] = [
+            ("person.2", "刷新 team", a.refreshTeams, true, "读 Desktop 的 team 菜单，刷新 team 列表"),
+            ("globe", "强切 Chrome", a.forceChrome, true, "强制把 Chrome 扩展切到 Desktop 的 team（重启 Chrome）"),
+            ("waveform.path.ecg", "查看状态", a.status, true, "Desktop、Chrome 扩展和连接的状态"),
+            ("square.and.arrow.down", "一次性准备", a.setup, true, "安装辅助脚本并打开扩展的跟随模式（会重启 Chrome 一次）"),
+            ("doc.text", "日志", a.openLogs, false, "打开日志文件夹"),
+            ("slider.horizontal.3", "编辑配置", a.openConfig, false, "打开配置文件"),
+            ("power", "退出", a.quit, false, "退出 ClaudeTeamHop"),
         ]
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5), spacing: 2) {
-            ForEach(items.indices, id: \.self) { i in
-                let it = items[i]
-                CommandButton(icon: it.0, title: it.1, on: it.2, disabled: it.4 && model.busy, help: it.5, action: it.3)
+        return VStack(spacing: 10) {
+            HStack(spacing: 6) {
+                SwitchButton(title: "自动切换", on: model.autoOn, help: "到阈值自动切换", action: a.toggleAuto)
+                SwitchButton(title: "登录时启动", on: model.loginOn, help: "登录这台 Mac 时启动", action: a.toggleLogin)
+                Spacer(minLength: 8)
+                QuietButton(title: "刷新用量", filled: false, icon: "arrow.clockwise") { a.refresh() }
+                    .help("立即刷新所有 team 的用量")
+            }
+            HStack(spacing: 0) {
+                ForEach(tools.indices, id: \.self) { i in
+                    let it = tools[i]
+                    if i > 0 { Spacer(minLength: 0) }
+                    ToolButton(icon: it.0, title: it.1, disabled: it.3 && model.busy, help: it.4, action: it.2)
+                }
             }
         }
     }
@@ -371,11 +373,107 @@ private struct UsedBar: View {
     }
 }
 
-private struct CommandButton: View {
+/// The line down the left of the timetable, with a mark on it.
+private struct Rail<Mark: View>: View {
+    var top: Bool
+    var bottom: Bool
+    var dashed = false
+    @ViewBuilder var mark: () -> Mark
+
+    var body: some View {
+        ZStack {
+            VStack(spacing: 0) {
+                line(top)
+                line(bottom)
+            }
+            mark()
+        }
+        .frame(width: 9)
+    }
+
+    private func line(_ shown: Bool) -> some View {
+        GeometryReader { geo in
+            Path { p in
+                p.move(to: CGPoint(x: geo.size.width / 2, y: 0))
+                p.addLine(to: CGPoint(x: geo.size.width / 2, y: geo.size.height))
+            }
+            .stroke(Color(Palette.ink).opacity(shown ? 0.22 : 0), style: StrokeStyle(lineWidth: 1, dash: dashed ? [2, 2] : []))
+        }
+    }
+}
+
+/// One line of the timetable: a mark on the rail, the time, what happens, and how far off it is.
+private struct PlanRow: View {
+    var step: PlanStep
+    var first: Bool
+    var last: Bool
+
+    var body: some View {
+        let paper = Color(Palette.paper), ink = Color(Palette.ink)
+        HStack(spacing: 10) {
+            Rail(top: !first, bottom: !last) {
+                switch step.kind {
+                case .now: Circle().fill(ink).frame(width: 7, height: 7)
+                case .alert: Circle().fill(Color(Palette.clay)).frame(width: 7, height: 7)
+                default: Circle().fill(paper).overlay(Circle().strokeBorder(ink.opacity(0.75), lineWidth: 1.2)).frame(width: 7, height: 7)
+                }
+            }
+            Text(step.time)
+                .font(.system(size: 11, weight: step.kind == .now ? .medium : .regular).monospacedDigit())
+                .foregroundColor(Color(step.kind == .now ? Palette.ink : Palette.mute))
+                .frame(width: 62, alignment: .leading)
+            Text(step.text)
+                .font(.system(size: 11.5, weight: step.kind == .now ? .medium : .regular))
+                .foregroundColor(Color(step.kind == .alert ? Palette.clay : Palette.ink))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(step.away)
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundColor(Color(Palette.mute))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .frame(minHeight: 22)
+        .help(step.why)
+    }
+}
+
+/// An on/off setting: its name with a small switch, drawn in ink.
+private struct SwitchButton: View {
+    var title: String
+    var on: Bool
+    var help: String
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        let ink = Color(Palette.ink)
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Capsule()
+                    .fill(on ? ink.opacity(0.88) : ink.opacity(0.16))
+                    .frame(width: 24, height: 14)
+                    .overlay(alignment: on ? .trailing : .leading) {
+                        Circle().fill(Color(Palette.paper)).frame(width: 10, height: 10).padding(.horizontal, 2)
+                    }
+                Text(title).font(.system(size: 11)).foregroundColor(Color(on ? Palette.ink : Palette.mute)).lineLimit(1)
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 6).fill(ink.opacity(hover ? 0.06 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+        .animation(.easeOut(duration: 0.15), value: on)
+        .help(help + (on ? "（现在：开，点一下关掉）" : "（现在：关，点一下打开）"))
+    }
+}
+
+/// A tool that is used now and then: a plain line icon over its name.
+private struct ToolButton: View {
     var icon: String
     var title: String
-    /// For a switch: whether it is on. A small lamp in the corner shows it.
-    var on: Bool?
     var disabled: Bool
     var help: String
     var action: () -> Void
@@ -383,22 +481,14 @@ private struct CommandButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 14))
-                    .frame(width: 20, height: 18)
-                    .overlay(alignment: .topTrailing) {
-                        if let on {
-                            Circle()
-                                .fill(on ? Color(Palette.sage) : .clear)
-                                .overlay(Circle().strokeBorder(Color(Palette.ink).opacity(on ? 0 : 0.3), lineWidth: 1))
-                                .frame(width: 6, height: 6)
-                                .offset(x: 8, y: -2)
-                        }
-                    }
-                Text(title).font(.system(size: 9.5)).lineLimit(1)
+                    .font(.system(size: 13, weight: .regular))
+                    .frame(width: 22, height: 16)
+                Text(title).font(.system(size: 10)).opacity(0.78).lineLimit(1).fixedSize()
             }
-            .frame(maxWidth: .infinity, minHeight: 46)
+            .padding(.horizontal, 6)
+            .frame(minWidth: 44, minHeight: 44)
             .background(RoundedRectangle(cornerRadius: 7).fill(Color(Palette.ink).opacity(hover ? 0.06 : 0)))
             .contentShape(Rectangle())
         }
@@ -406,7 +496,7 @@ private struct CommandButton: View {
         .disabled(disabled)
         .opacity(disabled ? 0.4 : 1)
         .onHover { hover = $0 }
-        .help(help + (on.map { $0 ? "（现在：开）" : "（现在：关）" } ?? ""))
+        .help(help)
     }
 }
 
@@ -414,14 +504,17 @@ private struct CommandButton: View {
 private struct QuietButton: View {
     var title: String
     var filled: Bool
+    var icon: String? = nil
     var action: () -> Void
     @State private var hover = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5)
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .medium))
+            HStack(spacing: 5) {
+                if let icon { Image(systemName: icon).font(.system(size: 10, weight: .medium)) }
+                Text(title).font(.system(size: 11, weight: .medium))
+            }
                 .foregroundColor(Color(filled ? Palette.paper : Palette.ink))
                 .padding(.horizontal, 10)
                 .frame(height: 22)

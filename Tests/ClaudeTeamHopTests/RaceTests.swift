@@ -140,11 +140,33 @@ final class RaceTests: XCTestCase {
         XCTAssertNil(f.runsOutAt)
     }
 
+    /// With no team to switch to, the team in use stays over the threshold, and the forecast
+    /// says since when.
     func testTheForecastSaysWhenNoTeamIsLeftToTakeTheBaton() {
         let usages = [team("cur", five: 60), team("b", five: 80)]
-        let f = Race.forecast(usages, current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:], now: now)
-        XCTAssertEqual(f.legs.map(\.org), ["cur"])
+        let f = Race.forecast(usages, current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:], now: now, horizon: 3 * hour)
+        XCTAssertEqual(f.legs.map(\.org), ["cur", "cur"])
+        XCTAssertEqual(f.legs.map(\.how), [.now, .stuck])
+        XCTAssertEqual(f.legs.first?.why, "5 小时到 90%")
         XCTAssertEqual(f.runsOutAt?.timeIntervalSince(now) ?? 0, 1 * hour, accuracy: 60)
+    }
+
+    /// Having no team to switch to is a gap, not the end: the app switches as soon as one is back.
+    func testAfterAGapTheForecastGoesOnWithTheFirstTeamBack() {
+        let usages = [team("cur", five: 60), team("b", five: 80, fiveReset: now.addingTimeInterval(2 * hour))]
+        let f = Race.forecast(usages, current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:], now: now, horizon: 3 * hour)
+        XCTAssertEqual(f.legs.map(\.org), ["cur", "cur", "b"])
+        XCTAssertEqual(f.legs.map(\.how), [.now, .stuck, .switched])
+        XCTAssertEqual(f.legs[2].start.timeIntervalSince(now), 2 * hour, accuracy: 60)
+        XCTAssertEqual(f.runsOutAt?.timeIntervalSince(now) ?? 0, 1 * hour, accuracy: 60)
+    }
+
+    /// The team left waiting goes on by itself when its own 5 hours reset first.
+    func testATeamLeftWaitingGoesOnWhenItsOwnWindowResets() {
+        let usages = [team("cur", five: 60, fiveReset: now.addingTimeInterval(1.5 * hour)), team("b", five: 80)]
+        let f = Race.forecast(usages, current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:], now: now, horizon: 2 * hour)
+        XCTAssertEqual(f.legs.map(\.how), [.now, .stuck, .resumed])
+        XCTAssertEqual(f.legs[2].start.timeIntervalSince(now), 1.5 * hour, accuracy: 60)
     }
 
     /// A team whose 5-hour window resets while others run joins the queue again.
@@ -169,12 +191,105 @@ final class RaceTests: XCTestCase {
     func testEachLegSaysWhichLimitEndsIt() {
         let f = Race.forecast([team("cur", five: 60), team("b", five: 0, week: 80)], current: "cur", rate: (five: 30, week: 10),
                               policy: policy, missing: [:], now: now, horizon: 6 * hour)
-        XCTAssertEqual(f.legs.map(\.why), ["5 小时到 90%", "周到 95%"])
+        XCTAssertEqual(f.legs.prefix(2).map(\.why), ["5 小时到 90%", "周到 95%"])
+        // What follows is the wait for a team to come back: no limit ends that.
+        XCTAssertEqual(f.legs.dropFirst(2).first?.how, .stuck)
+        XCTAssertNil(f.legs.dropFirst(2).first?.why)
     }
 
     func testALegCutByTheHorizonHasNoReason() {
         let f = Race.forecast([team("cur", five: 0)], current: "cur", rate: (five: 1, week: 0), policy: policy, missing: [:], now: now, horizon: hour)
         XCTAssertNil(f.legs.last?.why)
+    }
+
+    /// A stretch of time names its day once: "明天 02:55–06:00", not "明天 02:55–明天 06:00".
+    func testAStretchOfTimeNamesItsDayOnce() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let noon = cal.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 12))!
+        func at(_ h: Double) -> Date { noon.addingTimeInterval(h * hour) }
+        XCTAssertEqual(Race.span(at(6.75), at(7), now: noon, calendar: cal), "18:45–19:00")
+        XCTAssertEqual(Race.span(at(15), at(18), now: noon, calendar: cal), "明天 03:00–06:00")
+        XCTAssertEqual(Race.span(at(11.5), at(12.5), now: noon, calendar: cal), "23:30–明天 00:30")
+    }
+
+    // MARK: forecast with free resets
+
+    private func oneReset(_ clears: [String] = ["five_hour"]) -> ResetOffer {
+        ResetOffer(grants: [ResetGrant(id: "g", label: nil, resetsLeft: 1, endsAt: nil, clears: clears, givesBackWeekly: false)],
+                   usableId: "g", cooldownUntil: nil, weeklyGivenBack: nil)
+    }
+
+    /// At the threshold the app uses the current team's free reset before it switches, and the
+    /// forecast does the same: the team goes on from 0% and is left the next time.
+    func testTheCurrentTeamsFreeResetIsUsedBeforeSwitching() {
+        var cur = team("cur", five: 60)
+        cur.reset = oneReset()
+        let f = Race.forecast([cur, team("b", five: 0)], current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:],
+                              now: now, horizon: 5 * hour)
+        XCTAssertEqual(f.legs.map(\.org), ["cur", "cur", "b"])
+        XCTAssertEqual(f.legs.map(\.how), [.now, .reset, .switched])
+        XCTAssertEqual(f.legs[1].start.timeIntervalSince(now), 1 * hour, accuracy: 60)
+        XCTAssertEqual(f.legs[1].end.timeIntervalSince(now), 4 * hour, accuracy: 120)
+    }
+
+    func testTheForecastLeavesFreeResetsAloneWhenTheyAreTurnedOff() {
+        var cur = team("cur", five: 60)
+        cur.reset = oneReset()
+        let f = Race.forecast([cur, team("b", five: 0)], current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:],
+                              useFreeReset: false, now: now, horizon: 2 * hour)
+        XCTAssertEqual(f.legs.map(\.org), ["cur", "b"])
+        XCTAssertEqual(f.legs.map(\.how), [.now, .switched])
+    }
+
+    /// With no team to switch to as it is, the app switches to one whose free reset makes it
+    /// usable and uses the reset there.
+    func testWithNoTeamLeftTheForecastSwitchesToOneAndUsesItsFreeReset() {
+        var b = team("b", five: 80)
+        b.reset = oneReset()
+        let f = Race.forecast([team("cur", five: 60), b], current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:],
+                              now: now, horizon: 3 * hour)
+        XCTAssertEqual(f.legs.map(\.org), ["cur", "b"])
+        XCTAssertEqual(f.legs.last?.how, .switchedAndReset)
+        XCTAssertNil(f.runsOutAt)
+    }
+
+    func testAModelsOwnWeekEndsALegUnderItsName() {
+        let f = Race.forecast([team("cur", five: 0, week: 10, fable: 93), team("b", five: 0)], current: "cur", rate: (five: 1, week: 1),
+                              policy: policy, missing: [:], now: now, horizon: 4 * hour)
+        XCTAssertEqual(f.legs.first?.why, "Fable 周到 95%")
+        XCTAssertEqual(f.legs.first?.end.timeIntervalSince(now) ?? 0, 2 * hour, accuracy: 60)
+    }
+
+    /// The whole week and a model's own week reset at their own times: a model week that resets
+    /// does not empty the whole week with it.
+    func testAModelWeekResettingLeavesTheWholeWeekAsItIs() {
+        let cur = team("cur", five: 0, week: 90, fable: 92, fableReset: now.addingTimeInterval(1 * hour))
+        let f = Race.forecast([cur, team("b", five: 0)], current: "cur", rate: (five: 1, week: 1), policy: policy, missing: [:],
+                              now: now, horizon: 8 * hour)
+        XCTAssertEqual(f.legs.first?.why, "周到 95%")
+        XCTAssertEqual(f.legs.first?.end.timeIntervalSince(now) ?? 0, 5 * hour, accuracy: 60)
+    }
+
+    /// The place of the next team can be given from outside: the forecast knows who is switched
+    /// to when the time comes, which need not be the team that would be picked right now.
+    func testTheNextPlaceCanBeGiven() {
+        let back = now.addingTimeInterval(1 * hour)
+        let usages = [team("cur", five: 3), team("now", five: 0, week: 30), team("later", five: 95, fiveReset: back)]
+        let r = Race.lineup(snapshot(usages, current: "cur", next: "now"), policy: policy, order: [], now: now, next: "later")
+        XCTAssertEqual(r.map(\.role), [.running, .ready, .next])
+        XCTAssertEqual(r[2].back, back)
+        XCTAssertEqual(r[2].why, "5 小时 95%")
+    }
+
+    // MARK: clock
+
+    func testTheTimeOfDayIsBareTodayAndNamesTheDayAfter() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let noon = cal.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 12))!
+        XCTAssertEqual(Race.time(noon.addingTimeInterval(3 * hour + 19 * 60), now: noon, calendar: cal), "15:19")
+        XCTAssertEqual(Race.time(noon.addingTimeInterval(14 * hour + 10 * 60), now: noon, calendar: cal), "明天 02:10")
     }
 
     // MARK: rate before there are samples
