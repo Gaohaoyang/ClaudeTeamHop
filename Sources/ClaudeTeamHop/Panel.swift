@@ -1,31 +1,41 @@
 import AppKit
 import SwiftUI
 
-/// The panel's colors: one per role, plus amber and orange for warnings. No red.
+/// The panel's colors: ink on paper, plus three quiet colors for how much is left. No red.
 enum Palette {
     static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
                 blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
     }
-    static let running = rgb(0x1d3fd8)
-    static let next = rgb(0x0F6E56)
-    static let ready = rgb(0x639922)
-    static let bench = rgb(0x8a8f99)
-    static let gold = rgb(0xEF9F27)
-    static let amber = rgb(0xBA7517)
-    static let orange = rgb(0xD85A30)
 
-    static func role(_ r: RaceRole) -> NSColor {
+    /// A color with one value for light mode and one for dark mode.
+    static func pair(_ light: UInt32, _ dark: UInt32) -> NSColor {
+        NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? rgb(dark) : rgb(light) }
+    }
+
+    /// Text and filled marks: warm off-black, or warm off-white in dark mode.
+    static let ink = pair(0x1F1F1D, 0xEDECE8)
+    /// The panel's background, and text on ink: warm off-white, or graphite in dark mode.
+    static let paper = pair(0xF7F6F3, 0x1C1C1A)
+    /// Secondary text.
+    static let mute = pair(0x7A7974, 0x9A9994)
+    static let sage = pair(0x5F8A6B, 0x8FB69A)
+    static let ochre = pair(0xB3852F, 0xD4AC5E)
+    static let clay = pair(0xB5603C, 0xDB8C69)
+    static let slate = pair(0x51697D, 0x9DB2C4)
+
+    /// How dark a team's stretch of the forecast is: the current team is solid ink, later ones fade.
+    static func shade(_ r: RaceRole) -> Double {
         switch r {
-        case .running: return running
-        case .next: return next
-        case .ready: return ready
-        case .bench: return bench
+        case .running: return 0.88
+        case .next: return 0.30
+        case .ready: return 0.17
+        case .bench: return 0.09
         }
     }
 
-    /// Green while plenty is left, amber below 30%, orange below 10%.
-    static func left(_ left: Double) -> NSColor { left < 10 ? orange : left < 30 ? amber : ready }
+    /// Sage while plenty is left, ochre below 30%, clay below 10%.
+    static func left(_ left: Double) -> NSColor { left < 10 ? clay : left < 30 ? ochre : sage }
 }
 
 
@@ -47,7 +57,8 @@ struct LegBar: Identifiable, Equatable {
     var id: Int
     var short: String
     var fraction: Double
-    var color: NSColor
+    /// How dark the strip is, 0…1 of ink.
+    var shade: Double
     /// "Borealis 今天 13:00 – 明天 02:10，5 小时到 90%", for the tooltip.
     var range = ""
     /// No team can be used in this stretch.
@@ -92,7 +103,7 @@ final class PanelModel: ObservableObject {
     @Published var busy = false
     @Published var autoOn = true
     @Published var loginOn = false
-    /// The header turns orange when something needs attention, teal while switching.
+    /// The header's mark turns clay when something needs attention, slate while switching.
     @Published var tone: HeaderTone = .normal
     /// Whether the panel is open.
     @Published var active = false
@@ -103,125 +114,137 @@ private extension Color {
     init(_ c: NSColor) { self.init(nsColor: c) }
 }
 
+/// A one-pixel line between parts of the panel.
+private struct Hairline: View {
+    var body: some View { Rectangle().fill(Color(Palette.ink).opacity(0.09)).frame(height: 1) }
+}
+
 struct PanelView: View {
     @ObservedObject var model: PanelModel
     static let width: CGFloat = 520
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             header
             if let b = model.banner { banner(b) }
-            statusLine
+            Hairline()
             forecast
+            Hairline()
             VStack(spacing: 0) {
-                ForEach(model.rows) { row in
+                ForEach(Array(model.rows.enumerated()), id: \.element.id) { i, row in
+                    if i > 0 { Hairline().padding(.leading, 62) }
                     TeamRow(row: row, busy: model.busy) { model.actions.switchTo(row.name) }
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
+            .padding(.vertical, -6)
+            Hairline()
             commands
         }
-        .padding(12)
+        .padding(18)
         .frame(width: Self.width)
+        .foregroundColor(Color(Palette.ink))
+        .background(Color(Palette.paper))
     }
 
     // MARK: header
 
     private var header: some View {
-        let base: NSColor = model.tone == .alert ? Palette.orange : model.tone == .busy ? Palette.next : Palette.running
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(model.headline)
-                .font(.system(size: 19, weight: .bold))
-                .foregroundColor(.white)
-                .fixedSize(horizontal: false, vertical: true)
-            if !model.subline.isEmpty {
-                Text(model.subline)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
+        let mark: NSColor = model.tone == .alert ? Palette.clay : model.tone == .busy ? Palette.slate : Palette.ink
+        return HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 1.5).fill(Color(mark)).frame(width: 3)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(model.headline)
+                    .font(.system(size: 21, weight: .medium).monospacedDigit())
+                    .tracking(-0.3)
                     .fixedSize(horizontal: false, vertical: true)
+                if !model.subline.isEmpty {
+                    Text(model.subline)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Color(Palette.mute))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !model.status.isEmpty {
+                    Text(model.status)
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(Palette.mute))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            Spacer(minLength: 8)
+            Text(model.updated)
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundColor(Color(Palette.mute))
+                .padding(.top, 7)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(
-            LinearGradient(colors: [Color(base), Color(base.blended(withFraction: 0.35, of: .black) ?? base)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)))
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    // MARK: banner and status
+    // MARK: banner
 
     private func banner(_ b: Banner) -> some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 10) {
             Image(systemName: "hourglass")
-                .foregroundColor(Color(Palette.amber))
+                .font(.system(size: 12))
+                .foregroundColor(Color(Palette.ochre))
             VStack(alignment: .leading, spacing: 2) {
-                Text(b.text).font(.system(size: 12, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(b.text).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                 if let d = b.detail {
-                    Text(d).font(.system(size: 10)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(d).font(.system(size: 10.5)).foregroundColor(Color(Palette.mute)).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 4)
             if b.switchNow {
-                Button("现在就切") { model.actions.switchNow() }.controlSize(.small)
+                QuietButton(title: "现在就切", filled: true) { model.actions.switchNow() }
             }
-            Button("取消") { model.actions.cancelPending() }.controlSize(.small)
+            QuietButton(title: "取消", filled: false) { model.actions.cancelPending() }
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Palette.gold).opacity(0.16)))
-    }
-
-    private var statusLine: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(model.status.isEmpty ? " " : model.status)
-                .font(.system(size: 11))
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Text(model.updated).font(.system(size: 10)).foregroundColor(.secondary)
-        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color(Palette.ochre).opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(Palette.ochre).opacity(0.32), lineWidth: 1))
     }
 
     // MARK: forecast
 
     private var forecast: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(model.forecastText).font(.system(size: 11, weight: .medium))
+        VStack(alignment: .leading, spacing: 8) {
+            Text(model.forecastText).font(.system(size: 11.5, weight: .medium)).fixedSize(horizontal: false, vertical: true)
             if !model.legs.isEmpty { strip }
         }
     }
 
     private var strip: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             GeometryReader { geo in
-                HStack(spacing: 1.5) {
+                HStack(spacing: 2) {
                     ForEach(model.legs) { leg in
                         ZStack {
                             if leg.idle {
-                                Rectangle().fill(Color.secondary.opacity(0.18))
+                                Rectangle().fill(Color(Palette.ink).opacity(0.05))
                             } else {
-                                Rectangle().fill(Color(leg.color))
+                                Rectangle().fill(Color(Palette.ink).opacity(leg.shade))
                             }
                             if leg.fraction * geo.size.width > 18 {
                                 Text(leg.short)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundColor(leg.idle ? .secondary : .white)
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundColor(Color(leg.idle ? Palette.mute : leg.shade > 0.45 ? Palette.paper : Palette.ink))
                                     .lineLimit(1)
                             }
                         }
                         .help(leg.range)
-                        .frame(width: max(2, leg.fraction * (geo.size.width - CGFloat(model.legs.count) * 1.5)))
+                        .frame(width: max(2, leg.fraction * (geo.size.width - CGFloat(model.legs.count) * 2)))
                     }
                 }
             }
-            .frame(height: 16)
+            .frame(height: 18)
             .clipShape(RoundedRectangle(cornerRadius: 4))
             HStack {
                 Text("现在")
                 Spacer()
                 Text(model.forecastEnd)
             }
-            .font(.system(size: 9))
-            .foregroundColor(.secondary)
+            .font(.system(size: 9.5).monospacedDigit())
+            .foregroundColor(Color(Palette.mute))
         }
     }
 
@@ -241,7 +264,7 @@ struct PanelView: View {
             ("slider.horizontal.3", "编辑配置", nil, a.openConfig, false, "打开配置文件"),
             ("xmark.circle", "退出", nil, a.quit, false, "退出 ClaudeTeamHop"),
         ]
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 6) {
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 5), spacing: 2) {
             ForEach(items.indices, id: \.self) { i in
                 let it = items[i]
                 CommandButton(icon: it.0, title: it.1, on: it.2, disabled: it.4 && model.busy, help: it.5, action: it.3)
@@ -252,6 +275,8 @@ struct PanelView: View {
 
 // MARK: parts
 
+/// A team's place, told by weight instead of color: filled ink for the current team, an ink
+/// outline for the next, a faint outline for the ones that can be used, plain gray for the rest.
 private struct RoleChip: View {
     var role: RaceRole
 
@@ -265,11 +290,15 @@ private struct RoleChip: View {
     }
 
     var body: some View {
+        let ink = Color(Palette.ink)
+        let shape = RoundedRectangle(cornerRadius: 4)
         Text(text)
-            .font(.system(size: 9.5, weight: .bold))
-            .foregroundColor(.white)
-            .frame(width: 40, height: 17)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Color(Palette.role(role))))
+            .font(.system(size: 9.5, weight: .medium))
+            .tracking(0.3)
+            .foregroundColor(Color(role == .running ? Palette.paper : role == .bench ? Palette.mute : Palette.ink))
+            .frame(width: 44, height: 18)
+            .background(shape.fill(role == .running ? ink : .clear))
+            .overlay(shape.strokeBorder(role == .next ? ink.opacity(0.85) : Color(Palette.ink).opacity(role == .ready ? 0.2 : 0), lineWidth: 1))
     }
 }
 
@@ -282,23 +311,25 @@ private struct TeamRow: View {
     var clickable: Bool { row.role != .running && !busy }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 12) {
             RoleChip(role: row.role)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(row.name).font(.system(size: 12, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
-                Text(row.detail).font(.system(size: 10)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.name)
+                    .font(.system(size: 12.5, weight: row.role == .running ? .semibold : .medium))
+                    .foregroundColor(Color(row.role == .bench ? Palette.mute : Palette.ink))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(row.detail).font(.system(size: 10.5)).foregroundColor(Color(Palette.mute)).fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 4)
-            VStack(spacing: 3) {
+            Spacer(minLength: 8)
+            VStack(spacing: 6) {
                 LeftBar(label: "5 小时", left: row.fiveLeft)
                 LeftBar(label: "周", left: row.weekLeft)
             }
-            .frame(width: 150)
+            .frame(width: 156)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(
-            row.role == .running ? Color(Palette.running).opacity(0.10) : Color.primary.opacity(hover && clickable ? 0.07 : 0)))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color(Palette.ink).opacity(hover && clickable ? 0.05 : 0)))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { if clickable { tap() } }
@@ -311,21 +342,21 @@ private struct LeftBar: View {
     var left: Double?
 
     var body: some View {
-        HStack(spacing: 4) {
-            Text(label).font(.system(size: 9)).foregroundColor(.secondary).frame(width: 28, alignment: .leading)
+        HStack(spacing: 6) {
+            Text(label).font(.system(size: 9.5)).foregroundColor(Color(Palette.mute)).frame(width: 30, alignment: .leading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.secondary.opacity(0.18))
+                    Capsule().fill(Color(Palette.ink).opacity(0.10))
                     if let left {
                         Capsule().fill(Color(Palette.left(left)))
                             .frame(width: max(3, geo.size.width * left / 100))
                     }
                 }
             }
-            .frame(height: 5)
+            .frame(height: 3)
             Text(left.map { "\(Int($0.rounded()))%" } ?? "–")
-                .font(.system(size: 9, weight: .medium).monospacedDigit())
-                .frame(width: 30, alignment: .trailing)
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .frame(width: 32, alignment: .trailing)
         }
         .animation(.easeOut(duration: 0.8), value: left)
     }
@@ -334,6 +365,7 @@ private struct LeftBar: View {
 private struct CommandButton: View {
     var icon: String
     var title: String
+    /// For a switch: whether it is on. A small lamp in the corner shows it.
     var on: Bool?
     var disabled: Bool
     var help: String
@@ -342,14 +374,23 @@ private struct CommandButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 14, weight: .medium))
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 14))
+                    .frame(width: 20, height: 18)
+                    .overlay(alignment: .topTrailing) {
+                        if let on {
+                            Circle()
+                                .fill(on ? Color(Palette.sage) : .clear)
+                                .overlay(Circle().strokeBorder(Color(Palette.ink).opacity(on ? 0 : 0.3), lineWidth: 1))
+                                .frame(width: 6, height: 6)
+                                .offset(x: 8, y: -2)
+                        }
+                    }
                 Text(title).font(.system(size: 9.5)).lineLimit(1)
             }
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .foregroundColor(on == true ? .white : .primary)
-            .background(RoundedRectangle(cornerRadius: 8).fill(
-                on == true ? Color(Palette.running) : Color.primary.opacity(hover ? 0.10 : 0.05)))
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color(Palette.ink).opacity(hover ? 0.06 : 0)))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -360,21 +401,75 @@ private struct CommandButton: View {
     }
 }
 
+/// A small button in the panel's own style: filled ink, or a thin outline.
+private struct QuietButton: View {
+    var title: String
+    var filled: Bool
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5)
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(Color(filled ? Palette.paper : Palette.ink))
+                .padding(.horizontal, 10)
+                .frame(height: 22)
+                .background(shape.fill(filled ? Color(Palette.ink).opacity(hover ? 0.82 : 1) : Color(Palette.ink).opacity(hover ? 0.07 : 0)))
+                .overlay(shape.strokeBorder(Color(Palette.ink).opacity(filled ? 0 : 0.22), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+}
+
+/// Fills the popover, its arrow included, with the panel's paper color, so that what is behind
+/// the popover does not tint it.
+final class PaperView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() { layer?.backgroundColor = Palette.paper.cgColor }
+
+    /// Puts a paper view at the back of the frame the popover draws itself in.
+    static func back(_ popover: NSPopover) {
+        guard let frame = popover.contentViewController?.view.window?.contentView?.superview,
+              !frame.subviews.contains(where: { $0 is PaperView }) else { return }
+        frame.addSubview(PaperView(frame: frame.bounds), positioned: .below, relativeTo: frame.subviews.first)
+    }
+}
+
 // MARK: status item icon
 
-enum BatonIcon {
-    /// A baton with two motion lines, drawn as a template so it follows the menu bar's color.
-    static func image() -> NSImage {
-        let img = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { _ in
-            NSColor.black.set()
-            let rod = NSBezierPath(roundedRect: NSRect(x: -1.8, y: -6.5, width: 3.6, height: 13), xRadius: 1.8, yRadius: 1.8)
-            var t = AffineTransform(translationByX: 11, byY: 8)
-            t.rotate(byDegrees: -42)
-            rod.transform(using: t)
-            rod.fill()
-            for (y, w) in [(10.5, 5.0), (6.5, 7.0)] {
-                let line = NSBezierPath(roundedRect: NSRect(x: 0.5, y: y, width: w, height: 1.6), xRadius: 0.8, yRadius: 0.8)
-                line.fill()
+enum StatusIcon {
+    /// A ring that shows how much of the current team is left, in percent: a full ring when
+    /// nothing is used, an empty one when it is used up, a faint ring alone when that is unknown.
+    /// Drawn as a template so it follows the menu bar's color.
+    static func image(left: Double?) -> NSImage {
+        let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            let radius: CGFloat = 5.9
+            let track = NSBezierPath()
+            track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+            track.lineWidth = 1.8
+            NSColor.black.withAlphaComponent(0.3).setStroke()
+            track.stroke()
+            if let left, left > 0 {
+                let arc = NSBezierPath()
+                arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - 360 * min(1, left / 100), clockwise: true)
+                arc.lineWidth = 1.8
+                arc.lineCapStyle = .round
+                NSColor.black.setStroke()
+                arc.stroke()
             }
             return true
         }
@@ -388,11 +483,14 @@ enum BatonIcon {
 enum PanelPicture {
     /// Draws the panel with `model` into a PNG at `url`.
     @MainActor
-    static func write(_ model: PanelModel, to url: URL, scale: CGFloat = 2) -> Bool {
-        let view = PanelView(model: model).background(Color(NSColor.windowBackgroundColor))
+    static func write(_ model: PanelModel, to url: URL, scale: CGFloat = 2, dark: Bool = false) -> Bool {
+        let view = PanelView(model: model)
+            .environment(\.colorScheme, dark ? .dark : .light)
         let renderer = ImageRenderer(content: view)
         renderer.scale = scale
-        guard let cg = renderer.cgImage else { return false }
+        var drawn: CGImage?
+        (NSAppearance(named: dark ? .darkAqua : .aqua) ?? .currentDrawing()).performAsCurrentDrawingAppearance { drawn = renderer.cgImage }
+        guard let cg = drawn else { return false }
         let rep = NSBitmapImageRep(cgImage: cg)
         guard let png = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: url)) != nil

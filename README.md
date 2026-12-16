@@ -5,16 +5,19 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - Sits at the right end of the menu bar (so the notch does not hide it on a crowded bar; ⌘-drag
   it elsewhere and it stays there) and shows the current team's initials with what is left of
   it, e.g. `CE1 93%`: the smaller of what is left of the 5-hour window and of the week (the
-  tighter of the whole week and a model's own week; Fable has one). The tooltip has both. Set
-  `"short"` on a team in the config to pick other letters.
+  tighter of the whole week and a model's own week; Fable has one). The ring in front of it
+  shows the same number and empties as the team is used up. The tooltip has both numbers.
+  While a switch is due the title names the team it goes to, e.g. `→ CE2`. Set `"short"` on a
+  team in the config to pick other letters.
 - Clicking it opens a panel: when the next switch is due and which team it goes to, a 24-hour
   forecast of which team is in use when at the current pace, and every team with its role
   (当前 current, 下一个 next, 可用 can be switched to, 等恢复 waiting for a limit to reset), what
   is left of its 5-hour window and week, when a team that is waiting comes back, the core
   connectors it is missing (marking the ones the team has not opened to you), and a button for
-  every command. Nothing is cut short: long names and lists wrap. Click a team to switch to it (after a confirmation). The pace is
-  measured from the last hour of usage readings, or taken as the window's average until there
-  are enough.
+  every command. Nothing is cut short: long names and lists wrap. Click a team to switch to it
+  (after a confirmation). The pace is measured from the last hour of usage readings, or taken
+  as the window's average until there are enough. The panel is ink on paper in light and dark
+  mode; color is kept for what is left of a limit (sage, ochre below 30%, clay below 10%).
 
   ![The panel, with made-up teams](docs/panel.png)
 - Switches Claude Desktop through its own account menu (no restart), confirming Desktop's
@@ -154,7 +157,7 @@ to sessions the last switch cut off that are still stopped (`--dry-run` only lis
 for, and separately the ones that only wait for your approval or answer.
 A session the switch log missed can be named: `relay-missed local_…` (one that is mid-turn
 again is left out). `panel-preview <png> --demo` draws the panel with made-up teams into a
-picture (without `--demo`, with yours).
+picture (without `--demo`, with yours; `--dark` for dark mode).
 
 `swift test` runs the unit tests.
 

@@ -7,7 +7,7 @@ sessions, watch every team's usage and move to the best one automatically.
   claudeteamhop                       menu bar app (default when launched as ClaudeTeamHop.app)
   claudeteamhop status                Desktop / extension teams and readiness
   claudeteamhop usage                 5-hour / weekly usage of every team, missing connectors, next pick
-  claudeteamhop panel-preview <png> [--demo]  draw the menu bar panel into a picture (--demo: made-up teams)
+  claudeteamhop panel-preview <png> [--demo] [--dark]  draw the menu bar panel into a picture (--demo: made-up teams)
   claudeteamhop connectors [--all]    connector sign-in state per team
   claudeteamhop teams                 read the team list from Desktop's account menu
   claudeteamhop switch <team> [--no-relay] [--restart-fallback] [--force-chrome]
@@ -65,7 +65,7 @@ case "panel-preview":
     }
     let model = PanelModel()
     PanelFill.fill(model, st, cfg: c)
-    let ok = MainActor.assumeIsolated { PanelPicture.write(model, to: URL(fileURLWithPath: args[1])) }
+    let ok = MainActor.assumeIsolated { PanelPicture.write(model, to: URL(fileURLWithPath: args[1]), dark: args.contains("--dark")) }
     print(ok ? "已写入 \(args[1])" : "没画出来")
 
 case "connectors":

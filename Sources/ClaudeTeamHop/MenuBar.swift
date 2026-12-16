@@ -6,6 +6,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var item: NSStatusItem!
     private let panel = PanelModel()
     private var popover: NSPopover!
+    /// The percent the menu bar icon's ring shows now.
+    private var iconLeft: Int?
     /// Ticks once a second while the panel is open, for its countdowns.
     private var panelTick: Timer?
     /// The current team's usage over the last hours, to measure how fast it is used.
@@ -79,8 +81,6 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = autosave
-        item.button?.image = BatonIcon.image()
-        item.button?.image?.accessibilityDescription = "ClaudeTeamHop"
         item.button?.imagePosition = .imageLeading
         item.button?.target = self
         item.button?.action = #selector(togglePanel)
@@ -452,6 +452,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         updatePanel()
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        PaperView.back(popover)
         popover.contentViewController?.view.window?.makeKey()
     }
 
@@ -495,7 +496,15 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func updateTitle() {
-        let (title, tip) = PanelFill.title(panelState, cfg: Config.load())
+        let state = panelState
+        let (title, tip) = PanelFill.title(state, cfg: Config.load())
+        let left = PanelFill.left(state).map { Int($0.rounded()) }
+        if item.button?.image == nil || left != iconLeft {
+            iconLeft = left
+            let icon = StatusIcon.image(left: left.map(Double.init))
+            icon.accessibilityDescription = "ClaudeTeamHop"
+            item.button?.image = icon
+        }
         item.button?.title = title
         item.button?.toolTip = tip.isEmpty ? nil : tip
         updatePanel()

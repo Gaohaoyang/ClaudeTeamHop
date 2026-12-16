@@ -134,11 +134,11 @@ enum PanelFill {
             for (i, leg) in forecast.legs.enumerated() {
                 let f = leg.end.timeIntervalSince(leg.start) / horizon
                 let range = "\(short(leg.org)) \(Race.clock(leg.start, now: now)) – \(Race.clock(leg.end, now: now))" + (leg.why.map { "，\($0)" } ?? "")
-                bars.append(LegBar(id: i, short: short(leg.org), fraction: f, color: Palette.role(roles[leg.org] ?? .ready), range: range))
+                bars.append(LegBar(id: i, short: short(leg.org), fraction: f, shade: Palette.shade(roles[leg.org] ?? .ready), range: range))
             }
             if let out = forecast.runsOutAt {
                 bars.append(LegBar(id: bars.count, short: "无可用", fraction: now.addingTimeInterval(horizon).timeIntervalSince(out) / horizon,
-                                   color: Palette.bench, range: "\(Race.clock(out, now: now)) 起没有可用的 team", idle: true))
+                                   shade: 0, range: "\(Race.clock(out, now: now)) 起没有可用的 team", idle: true))
                 m.forecastText = "按当前速度，额度可用到 \(Race.clock(out, now: now))"
             } else {
                 m.forecastText = "按当前速度，24 小时内额度都够用"
@@ -178,15 +178,29 @@ enum PanelFill {
         m.tone = s.busy ? .busy : (cur?.error != nil || snap?.leaveReason != nil || snap.map { $0.current == nil } == true) ? .alert : .normal
     }
 
+    /// What is left of a team, in percent: the smaller of its 5 hours and its week, where a model's
+    /// own week counts as the week.
+    private static func left(_ u: OrgUsage) -> Double? {
+        let five = u.fiveHour.map { max(0, 100 - $0.utilization) }
+        let week = u.sevenDay == nil && u.modelPeak == nil ? nil : max(0, 100 - u.weeklyPeak)
+        return [five, week].compactMap { $0 }.min()
+    }
+
+    /// What the menu bar icon's ring shows: what is left of the team Desktop is on. Nil while a
+    /// switch or reset runs and when the team's usage could not be read.
+    static func left(_ s: PanelState) -> Double? {
+        guard !s.busy, let u = s.snap?.currentUsage, u.error == nil else { return nil }
+        return left(u)
+    }
+
     /// The menu bar title: the team Desktop is on and what is left of it.
     static func title(_ s: PanelState, cfg: Config) -> (String, String) {
         if s.busy { return (s.resetting ? " 重置中…" : " 切换中…", "") }
-        if let p = s.pending { return (p.reset ? " ⏳ 重置" : " ⏳ \(cfg.shortName(p.team))", "") }
+        if let p = s.pending { return (p.reset ? " ↻ 重置" : " → \(cfg.shortName(p.team))", "") }
         guard let u = s.snap?.currentUsage else { return ("", "") }
         guard u.error == nil else { return (" \(cfg.shortName(u.name)) ?", "\(u.name)：\(u.error ?? "")") }
         let five = u.fiveHour.map { max(0, 100 - $0.utilization) }
-        let week = u.sevenDay == nil && u.modelPeak == nil ? nil : max(0, 100 - u.weeklyPeak)
-        let left = [five, week].compactMap { $0 }.min()
+        let left = left(u)
         let text = " \(cfg.shortName(u.name)) " + (left.map { "\(Int($0.rounded()))%" } ?? "–")
         func pct(_ v: Double?) -> String { v.map { "\(Int($0.rounded()))%" } ?? "–" }
         let models = (u.models ?? []).map { "，\($0.name) 本周剩 \(Int(max(0, 100 - $0.utilization).rounded()))%" }.joined()
