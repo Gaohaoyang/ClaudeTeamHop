@@ -3,12 +3,20 @@
 A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 
 - Sits at the right end of the menu bar (so the notch does not hide it on a crowded bar; ⌘-drag
-  it elsewhere and it stays there) and shows the current team's initials with its 5-hour and
-  weekly usage, e.g. `CE1 7%·2%`; the weekly number is the tighter of the whole week and a
-  model's own week (Fable has one). Set `"short"` on a team in the config to pick other letters.
-- Shows the 5-hour and weekly usage of every team (with the week of each model that has a
-  weekly limit of its own), which core connectors each team is missing
-  (marking the ones the team has not opened to you), and the team it would move to next.
+  it elsewhere and it stays there) and shows the current team's initials with what is left of
+  it, e.g. `CE1 93%`: the smaller of what is left of the 5-hour window and of the week (the
+  tighter of the whole week and a model's own week; Fable has one). The tooltip has both. Set
+  `"short"` on a team in the config to pick other letters.
+- Clicking it opens a panel: when the next switch is due and which team it goes to, a 24-hour
+  forecast of which team is in use when at the current pace, and every team with its role
+  (当前 current, 下一个 next, 可用 can be switched to, 等恢复 waiting for a limit to reset), what
+  is left of its 5-hour window and week, when a team that is waiting comes back, the core
+  connectors it is missing (the tooltip marks the ones the team has not opened to you), and a
+  button for every command. Click a team to switch to it (after a confirmation). The pace is
+  measured from the last hour of usage readings, or taken as the window's average until there
+  are enough.
+
+  ![The panel, with made-up teams](docs/panel.png)
 - Switches Claude Desktop through its own account menu (no restart), confirming Desktop's
   "Switch organization" prompt, then moves Claude in Chrome to the same team (it follows
   claude.ai in the same Chrome profile).
@@ -26,12 +34,12 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - Before a switch, copies Desktop's Code sessions, their archive state and deletions into the
   target team, because Desktop keeps a separate session list per team.
 - Switches automatically when the current team reaches 90% of its 5-hour limit or 95% of its
-  weekly limit, after a 60-second notice that can be cancelled from the menu. A model's own
+  weekly limit, after a 60-second notice that can be cancelled from the panel. A model's own
   weekly limit counts as a weekly limit: a team whose Fable week is used up is left even when
   its whole week is far from full, and a team is switched to only when both weeks have room.
   When Desktop's team menu closes before the target could be pressed (a click anywhere closes
   it), the menu is opened once more; a switch that still fails is tried again 2 minutes later.
-  Turn it off with "到阈值自动切换" in the menu.
+  Turn it off with "自动切换" in the panel.
 - An automatic switch waits for sessions that are in the middle of a turn: a switch cuts a
   running turn off, throws its work away and loses its queued messages. It looks again every
   15 seconds and switches once nothing is running, or after 10 minutes, or as soon as usage
@@ -45,7 +53,7 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   is not waited for: its turn stays open until you answer, and nothing is in flight in it.
   A session whose process started with nothing to do can read as mid-turn until Desktop
   disconnects it, in which case the switch waits its full 10 minutes.
-  The menu shows what it is waiting for and can switch at once or cancel. Set
+  The panel shows what it is waiting for and can switch at once or cancel. Set
   `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
 - A team that reaches the threshold and holds a free limit reset ("Reset for free" on the
   Usage page) uses the reset first, after the same 60-second notice, and stays where it is: no
@@ -53,7 +61,7 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   back under the limits a team must meet to be switched to. It empties the 5-hour window and
   gives back what the model with its own weekly limit used of the week; it does not reset the
   whole week, so a team whose week is full for other reasons is switched instead. Each team
-  has its own resets; `usage` and the menu show how many are left and what the threshold would
+  has its own resets; `usage` and the panel show how many are left and what the threshold would
   do.
   claude.ai takes a reset only from its own pages (a request from this app is answered
   `ineligible`, reason `surface`), so the app uses it the way a person does: it opens Settings →
@@ -67,7 +75,7 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - When no team can be switched to as it is, a team at its limit that still holds a usable free
   reset is the fallback: the app switches there (same notice and wait) and uses that team's
   reset as soon as Desktop is on it, before the relay wakes the interrupted sessions. `usage`
-  and the menu show it as "备选" with the usage the reset should leave.
+  and the panel show it as "备选" with the usage the reset should leave.
   With `useFreeReset: false` in the config the app leaves resets alone and the switch notice
   only says that one is there: use it by hand while the switch is announced or waiting, and the
   switch calls itself off once the usage has dropped.
@@ -104,7 +112,7 @@ The script signs with your Apple Development identity when there is one, so the 
 "Always Allow" and the Accessibility grant survive rebuilds.
 
 First run: allow ClaudeTeamHop in System Settings → Privacy & Security → Accessibility, click
-"Always Allow" when macOS asks for "Claude Safe Storage", and run "一次性准备" from the menu
+"Always Allow" when macOS asks for "Claude Safe Storage", and run "一次性准备" from the panel
 once (it restarts Chrome one time to turn on the extension's follow mode).
 
 On the first run it starts managing every team your account belongs to (the personal org is
@@ -134,7 +142,7 @@ break it, and you should check that this kind of automation fits the terms of yo
 - **Network.** claude.ai only. The one-time setup also runs `npm install` for one pinned
   package (`classic-level`, without install scripts) to read the extension's storage.
 - **The log** (`~/Library/Logs/ClaudeTeamHop/`) records team names, session titles and, for
-  every switch, what started it (automatic with the usage that triggered it, the menu, or the
+  every switch, what started it (automatic with the usage that triggered it, the panel, or the
   command line).
 
 ## CLI
@@ -145,7 +153,8 @@ to sessions the last switch cut off that are still stopped (`--dry-run` only lis
 `running` lists the sessions that are mid-turn right now, the ones an automatic switch waits
 for, and separately the ones that only wait for your approval or answer.
 A session the switch log missed can be named: `relay-missed local_…` (one that is mid-turn
-again is left out).
+again is left out). `panel-preview <png> --demo` draws the panel with made-up teams into a
+picture (without `--demo`, with yours).
 
 `swift test` runs the unit tests.
 
@@ -154,5 +163,7 @@ again is left out).
 - `~/.config/claudeteamhop/config.json` — teams, thresholds, how long to wait for running
   sessions, ignored teams, core connectors
 - `~/Library/Logs/ClaudeTeamHop/` — `claudeteamhop.log`, `last-switch.json`, `usage.json`, relay plans
+- `~/Library/Application Support/ClaudeTeamHop/usage-samples.json` — the last 3 hours of
+  usage readings, for the pace
 - `~/Library/Application Support/ClaudeTeamHop/backups/` — copies of anything it overwrites
   (extension storage, session records, archive indexes)

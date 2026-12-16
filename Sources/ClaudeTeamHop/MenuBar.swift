@@ -1,8 +1,20 @@
 import AppKit
 import ServiceManagement
+import SwiftUI
 
-final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var item: NSStatusItem!
+    private let panel = PanelModel()
+    private var popover: NSPopover!
+    /// Ticks once a second while the panel is open, for its countdowns.
+    private var panelTick: Timer?
+    /// The current team's usage over the last hours, to measure how fast it is used.
+    private var samples: [UsageSample] = []
+    /// The latest step of a switch or reset that is running.
+    private var step: String?
+    /// The team a running switch goes to.
+    private var handoffOrg: String?
+    static let samplesFile = Paths.supportDir.appendingPathComponent("usage-samples.json")
     private var busy = false
     private var lastStatus = ""
     private var snapshot: Snapshot?
@@ -67,11 +79,20 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.autosaveName = autosave
-        item.button?.image = NSImage(systemSymbolName: "person.2.circle", accessibilityDescription: "ClaudeTeamHop")
+        item.button?.image = BatonIcon.image()
+        item.button?.image?.accessibilityDescription = "ClaudeTeamHop"
         item.button?.imagePosition = .imageLeading
-        let menu = NSMenu()
-        menu.delegate = self
-        item.menu = menu
+        item.button?.target = self
+        item.button?.action = #selector(togglePanel)
+        setUpPanel()
+        samples = Self.loadSamples()
+        Log.onLine = { [weak self] line in
+            DispatchQueue.main.async {
+                guard let self, self.busy else { return }
+                self.step = line
+                self.updatePanel()
+            }
+        }
         updateTitle()
         if !AX.trusted { AX.promptForTrust() }
         let cfg = Config.load()
@@ -155,6 +176,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 self.snapshot = snap
                 self.refreshing = false
+                self.record(snap.currentUsage)
                 self.updateTitle()
                 self.evaluate(cfg)
                 self.schedulePoll()
@@ -322,6 +344,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 self.busy = false
                 self.resetting = false
+                self.step = nil
                 self.lastStatus = report.text
                 // Whatever came of it, this team's reset is not tried again for a while: if the
                 // usage is still over the threshold, the next look switches team.
@@ -380,6 +403,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var options = SwitchOptions()
         options.trigger = trigger
         options.resetThere = resetThere
+        handoffOrg = team.orgUuid
+        step = nil
         background(label) {
             let r = Switcher.run(to: team, cfg: cfg, options: options)
             let quiet = Switcher.autoCooldown(desktopOk: r.desktopOk)
@@ -394,107 +419,109 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: menu
+    // MARK: panel
+
+    private func setUpPanel() {
+        var a = PanelActions()
+        a.switchTo = { [weak self] name in self?.switchTo(name) }
+        a.cancelPending = { [weak self] in self?.cancelPending() }
+        a.switchNow = { [weak self] in self?.switchPendingNow() }
+        a.toggleAuto = { [weak self] in self?.toggleAuto() }
+        a.refresh = { [weak self] in self?.refreshNow() }
+        a.refreshTeams = { [weak self] in self?.closePanel(); self?.refreshTeams() }
+        a.status = { [weak self] in self?.closePanel(); self?.showStatus() }
+        a.setup = { [weak self] in self?.setupClicked() }
+        a.forceChrome = { [weak self] in self?.forceChromeClicked() }
+        a.toggleLogin = { [weak self] in self?.toggleLogin() }
+        a.openLogs = { [weak self] in self?.closePanel(); self?.openLogs() }
+        a.openConfig = { [weak self] in self?.closePanel(); self?.openConfig() }
+        a.quit = { [weak self] in self?.quit() }
+        panel.actions = a
+        let host = NSHostingController(rootView: PanelView(model: panel))
+        host.sizingOptions = .preferredContentSize
+        popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentViewController = host
+        popover.delegate = self
+    }
+
+    @objc private func togglePanel() {
+        if popover.isShown { closePanel(); return }
+        guard let button = item.button else { return }
+        updatePanel()
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    private func closePanel() {
+        if popover.isShown { popover.performClose(nil) }
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        panel.active = true
+        panelTick?.invalidate()
+        panelTick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updatePanel() }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        panel.active = false
+        panelTick?.invalidate()
+        panelTick = nil
+    }
+
+    private var panelState: PanelState {
+        var st = PanelState()
+        st.snap = snapshot
+        st.samples = samples
+        st.pending = pending.map { p in
+            PendingView(team: p.team.name, org: p.team.orgUuid, fireAt: p.fireAt, reason: p.reason, waitingSince: p.waitingSince,
+                        running: p.running.map(\.title), reset: p.reset != nil, resetThere: p.resetThere)
+        }
+        st.busy = busy
+        st.resetting = resetting
+        st.handoffTo = handoffOrg
+        st.step = step
+        st.lastStatus = lastStatus
+        st.chromeHeld = Switcher.chromeHeld()
+        st.loginOn = SMAppService.mainApp.status == .enabled
+        st.refreshing = refreshing
+        return st
+    }
+
+    private func updatePanel() {
+        PanelFill.fill(panel, panelState, cfg: Config.load())
+    }
 
     private func updateTitle() {
-        if busy { item.button?.title = resetting ? " 重置中…" : " 切换中…"; return }
-        let cfg = Config.load()
-        if let p = pending { item.button?.title = p.reset != nil ? " ⏳ 重置" : " ⏳ \(cfg.shortName(p.team.name))"; return }
-        guard let u = snapshot?.currentUsage else { item.button?.title = ""; return }
-        func pct(_ w: UsageWindow?) -> String { w.map { "\(Int($0.utilization.rounded()))" } ?? "–" }
-        // The second number is the tighter week: the whole week, or a model's own (Fable's).
-        let week = u.sevenDay == nil && u.modelPeak == nil ? "–" : "\(Int(u.weeklyPeak.rounded()))"
-        item.button?.title = " \(cfg.shortName(u.name)) \(pct(u.fiveHour))%·\(week)%"
-        let models = (u.models ?? []).map { "，\($0.name) 本周 \(Int($0.utilization.rounded()))%" }.joined()
-        item.button?.toolTip = "\(u.name)：5 小时 \(pct(u.fiveHour))%，本周 \(pct(u.sevenDay))%" + models
+        let (title, tip) = PanelFill.title(panelState, cfg: Config.load())
+        item.button?.title = title
+        item.button?.toolTip = tip.isEmpty ? nil : tip
+        updatePanel()
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let cfg = Config.load()
-        let snap = snapshot
-        let current = snap?.current ?? DesktopLog.currentOrg()
+    // MARK: usage samples
 
-        if let p = pending, let since = p.waitingSince {
-            let shown = p.running.prefix(3).map { "「\($0.title.prefix(20))」" }.joined() + (p.running.count > 3 ? "等" : "")
-            info(menu, "⏳ 等 \(p.running.count) 个会话这一轮跑完，再自动切到 \(p.team.name)（\(p.reason)）")
-            info(menu, "　已等 \(mmss(Date().timeIntervalSince(since)))，最多等 \(mmss(cfg.policy.idleWaitMax))：\(shown)")
-            add(menu, "不等了，现在就切", #selector(switchPendingNow))
-            add(menu, "取消这次自动切换（30 分钟内不再自动切）", #selector(cancelPending))
-            menu.addItem(.separator())
-        } else if let p = pending {
-            let left = max(0, Int(p.fireAt.timeIntervalSinceNow))
-            let what = p.reset != nil ? "用掉 \(p.team.name) 的一次免费重置，不切 team"
-                : p.resetThere ? "自动切到 \(p.team.name) 并用掉它的免费重置" : "自动切到 \(p.team.name)"
-            let mi = NSMenuItem(title: "⏳ \(left) 秒后\(what)（\(p.reason)）— 点此取消", action: #selector(cancelPending), keyEquivalent: "")
-            mi.target = self
-            menu.addItem(mi)
-            menu.addItem(.separator())
+    /// Keeps the current team's reading, to measure how fast it is used.
+    private func record(_ u: OrgUsage?) {
+        guard let u, u.error == nil, let five = u.fiveHour else { return }
+        let s = UsageSample(at: u.fetchedAt, org: u.orgUuid, five: five.utilization, week: u.weeklyPeak)
+        if samples.last == s { return }
+        samples = Race.keep(samples + [s], now: Date())
+        if let data = try? JSONEncoder().encode(samples) {
+            try? FileManager.default.createDirectory(at: Paths.supportDir, withIntermediateDirectories: true)
+            try? data.write(to: Self.samplesFile)
         }
-        info(menu, busy ? (resetting ? "正在用免费重置，请稍候…" : "正在切换，请稍候…") : "当前：\(cfg.name(of: current))" + (snap?.currentUsage.map { "　" + $0.line } ?? ""))
-        if let snap {
-            info(menu, "下一个：" + (snap.next.map { "\($0.name)（\($0.line)）" } ?? snap.nextText))
-            if let r = snap.leaveReason { info(menu, "当前 team 已到阈值：\(r)") }
-            if let u = snap.currentUsage, u.error == nil { info(menu, "到阈值时：" + Snapshot.atThreshold(u, next: snap.next, fallback: snap.resetFallback, cfg)) }
-            info(menu, "用量更新于 \(Log.stamp(snap.at).suffix(8))")
-        } else {
-            info(menu, refreshing ? "正在读取用量…" : "还没有用量数据")
-        }
-        if !lastStatus.isEmpty { info(menu, String(lastStatus.prefix(140))) }
-        if let held = Switcher.chromeHeld() {
-            info(menu, "Chrome 扩展先留在 \(cfg.name(of: held))，Desktop 重连 Chrome 后自动跟过来")
-        }
-        menu.addItem(.separator())
-
-        let usages = Dictionary(uniqueKeysWithValues: (snap?.usages ?? []).map { ($0.orgUuid, $0) })
-        for team in cfg.teams {
-            var title = team.name
-            if let id = team.orgUuid, let u = usages[id] { title += "　" + u.line }
-            if let id = team.orgUuid, let p = snap?.pagesLabel(id) { title += "｜" + p }
-            if let id = team.orgUuid, let m = snap?.missing[id], !m.isEmpty { title += "｜缺 " + Snapshot.label(m, blocked: snap?.blocked[id]) }
-            if let id = team.orgUuid, id == (snap?.next?.orgUuid ?? snap?.resetFallback?.orgUuid) { title = "→ " + title }
-            let mi = NSMenuItem(title: title, action: #selector(switchClicked(_:)), keyEquivalent: "")
-            mi.target = self
-            mi.representedObject = team.name
-            mi.state = team.orgUuid != nil && team.orgUuid == current ? .on : .off
-            mi.isEnabled = !busy
-            menu.addItem(mi)
-        }
-        menu.addItem(.separator())
-
-        let auto = NSMenuItem(title: "到阈值自动切换（\(cfg.policy.summary)）", action: #selector(toggleAuto), keyEquivalent: "")
-        auto.target = self
-        auto.state = (cfg.autoSwitch ?? true) ? .on : .off
-        menu.addItem(auto)
-        add(menu, "立即刷新用量", #selector(refreshNow))
-        add(menu, "刷新 team 列表（读 Desktop 菜单）", #selector(refreshTeams))
-        add(menu, "查看状态", #selector(showStatus))
-        add(menu, "一次性准备（会重启 Chrome 一次）…", #selector(setupClicked))
-        add(menu, "强制把 Chrome 扩展切到 Desktop 的 team（重启 Chrome）", #selector(forceChromeClicked))
-        let login = NSMenuItem(title: "登录时启动", action: #selector(toggleLogin), keyEquivalent: "")
-        login.target = self
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
-        add(menu, "打开日志文件夹", #selector(openLogs))
-        add(menu, "编辑配置", #selector(openConfig))
-        menu.addItem(.separator())
-        add(menu, "退出 ClaudeTeamHop", #selector(quit), enabledWhileBusy: true)
     }
 
-    private func info(_ menu: NSMenu, _ title: String) {
-        let mi = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        mi.isEnabled = false
-        menu.addItem(mi)
-    }
-
-    private func add(_ menu: NSMenu, _ title: String, _ sel: Selector, enabledWhileBusy: Bool = false) {
-        let mi = NSMenuItem(title: title, action: sel, keyEquivalent: "")
-        mi.target = self
-        mi.isEnabled = enabledWhileBusy || !busy
-        menu.addItem(mi)
+    private static func loadSamples() -> [UsageSample] {
+        guard let data = try? Data(contentsOf: samplesFile), let s = try? JSONDecoder().decode([UsageSample].self, from: data) else { return [] }
+        return Race.keep(s, now: Date())
     }
 
     private func confirm(_ title: String, _ text: String, ok: String = "继续") -> Bool {
+        closePanel()
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = title
@@ -511,6 +538,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let result = work()
             DispatchQueue.main.async {
                 self.busy = false
+                self.handoffOrg = nil
+                self.step = nil
                 self.lastStatus = result
                 self.updateTitle()
                 notify("ClaudeTeamHop · \(label)", String(result.prefix(220)))
@@ -522,9 +551,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: actions
 
-    @objc private func switchClicked(_ sender: NSMenuItem) {
+    private func switchTo(_ name: String) {
         let cfg = Config.load()
-        guard let name = sender.representedObject as? String, let team = cfg.teams.first(where: { $0.name == name }) else { return }
+        guard !busy, let team = cfg.teams.first(where: { $0.name == name }) else { return }
         guard AX.trusted else {
             AX.promptForTrust()
             _ = confirm("需要辅助功能权限", "请在 系统设置 → 隐私与安全性 → 辅助功能 里打开 ClaudeTeamHop，然后再点一次。", ok: "好")

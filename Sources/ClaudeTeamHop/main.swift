@@ -7,6 +7,7 @@ sessions, watch every team's usage and move to the best one automatically.
   claudeteamhop                       menu bar app (default when launched as ClaudeTeamHop.app)
   claudeteamhop status                Desktop / extension teams and readiness
   claudeteamhop usage                 5-hour / weekly usage of every team, missing connectors, next pick
+  claudeteamhop panel-preview <png> [--demo]  draw the menu bar panel into a picture (--demo: made-up teams)
   claudeteamhop connectors [--all]    connector sign-in state per team
   claudeteamhop teams                 read the team list from Desktop's account menu
   claudeteamhop switch <team> [--no-relay] [--restart-fallback] [--force-chrome]
@@ -50,6 +51,22 @@ case "status":
 case "usage":
     var c = cfg
     print(Snapshot.take(&c).describe(c))
+
+case "panel-preview":
+    // Draws the menu bar panel with the current usage into a PNG (reads usage, changes nothing).
+    guard args.count > 1 else { print("用法：claudeteamhop panel-preview <out.png>"); exit(2) }
+    var c = cfg
+    var st = PanelState()
+    if args.contains("--demo") {
+        (st, c) = PanelDemo.state()
+    } else {
+        st.snap = Snapshot.take(&c)
+        if let data = try? Data(contentsOf: MenuBarApp.samplesFile), let s = try? JSONDecoder().decode([UsageSample].self, from: data) { st.samples = s }
+    }
+    let model = PanelModel()
+    PanelFill.fill(model, st, cfg: c)
+    let ok = MainActor.assumeIsolated { PanelPicture.write(model, to: URL(fileURLWithPath: args[1])) }
+    print(ok ? "已写入 \(args[1])" : "没画出来")
 
 case "connectors":
     for t in cfg.teams where t.orgUuid != nil {

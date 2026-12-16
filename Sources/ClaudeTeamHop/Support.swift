@@ -148,11 +148,14 @@ struct Config: Codable {
 
 enum Log {
     nonisolated(unsafe) static var echo = true
+    /// Called with each message as it is logged (the panel shows the steps of a running switch).
+    nonisolated(unsafe) static var onLine: ((String) -> Void)?
     static let file = Paths.logDir.appendingPathComponent("claudeteamhop.log")
     private static let lock = NSLock()
 
     static func info(_ message: String) {
         let line = "\(stamp()) \(message)"
+        onLine?(message)
         lock.lock(); defer { lock.unlock() }
         if echo { print(line); fflush(stdout) }
         try? FileManager.default.createDirectory(at: Paths.logDir, withIntermediateDirectories: true)
