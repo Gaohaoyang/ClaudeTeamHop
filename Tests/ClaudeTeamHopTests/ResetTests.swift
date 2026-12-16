@@ -191,6 +191,12 @@ final class ResetButtonTests: XCTestCase {
         XCTAssertEqual(ResetButton.confirm(among: ["Cancel", "Learn more", "Reset now"]), 2)
     }
 
+    /// The dialog Desktop showed at 20:37 on 12-15, when the app could not tell which to press.
+    func testTheFreeResetOfferIsUsedNowNotSavedForLater() {
+        XCTAssertEqual(ResetButton.confirm(among: ["Save for later", "Use now"]), 1)
+        XCTAssertEqual(ResetButton.confirm(among: ["Use now", "Save for later"]), 0)
+    }
+
     /// Something else can come up after the button (a check that it is really the person, an
     /// offer): only a dialog that speaks of resetting is confirmed.
     func testOnlyADialogThatSpeaksOfResettingIsConfirmed() {

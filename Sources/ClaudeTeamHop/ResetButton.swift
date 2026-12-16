@@ -14,7 +14,8 @@ enum ResetButton {
     static let settingsTitles: Set<String> = ["Settings", "设置"]
     static let usageTabs: Set<String> = ["Usage", "用量", "使用情况"]
     /// Labels of buttons that leave a confirmation without confirming.
-    static let dismissing: Set<String> = ["cancel", "close", "dismiss", "not now", "back", "go back", "取消", "关闭"]
+    static let dismissing: Set<String> = ["cancel", "close", "dismiss", "not now", "back", "go back", "save for later",
+                                          "取消", "关闭"]
 
     /// "Reset for free", as the Usage page labels the button.
     /// Whether a role is one Desktop gives a button. A button that opens a dialog or a menu

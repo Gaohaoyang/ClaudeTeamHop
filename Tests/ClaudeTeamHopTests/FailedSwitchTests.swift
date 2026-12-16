@@ -19,8 +19,10 @@ final class FailedSwitchTests: XCTestCase {
         XCTAssertEqual(OrgMenu.missText("Team C", seen: ["Team A", "Team B"]), "菜单里没有「Team C」，只看到：Team A / Team B")
     }
 
-    func testAfterASwitchTheNextAutomaticOneWaitsTwentyMinutes() {
-        XCTAssertEqual(Switcher.autoCooldown(desktopOk: true), 20 * 60)
+    /// 12-15 23:07 → 23:23: a team switched to at about 0% hit its 5-hour limit 16 minutes later,
+    /// while a 20-minute quiet spell kept the app from doing anything about it.
+    func testAfterASwitchTheNextAutomaticOneMayStartInTwoMinutes() {
+        XCTAssertEqual(Switcher.autoCooldown(desktopOk: true), 2 * 60)
     }
 
     func testAfterAFailedSwitchTheNextTryComesInTwoMinutes() {

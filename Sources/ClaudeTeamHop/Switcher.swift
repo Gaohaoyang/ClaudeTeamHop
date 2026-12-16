@@ -67,10 +67,11 @@ enum Switcher {
         bridge.org.map { $0 != target } ?? false
     }
 
-    /// How long after a switch the next automatic one may start. A switch that got Desktop to
-    /// the target is followed by a quiet spell, so usage numbers settle and two switches do not
-    /// chase each other. One that did not is tried again soon: the team is still at its limit.
-    static func autoCooldown(desktopOk: Bool) -> TimeInterval { desktopOk ? 20 * 60 : 2 * 60 }
+    /// How long after a switch the next automatic one may start: long enough for the usage of the
+    /// new team to be read, short enough to act before it runs out. A team can be used up within
+    /// 20 minutes of being switched to (12-15: 0% to its 5-hour limit in 16 minutes), so this is
+    /// no longer a 20-minute rest after a switch that worked. One that failed is tried again too.
+    static func autoCooldown(desktopOk: Bool) -> TimeInterval { 2 * 60 }
 
     /// Whether a Chrome left on `held` can follow now: Desktop no longer has the connection
     /// that carried that org (it dialed again, or none is up), or Desktop is back on `held`.
