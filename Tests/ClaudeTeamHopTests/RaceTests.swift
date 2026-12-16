@@ -34,13 +34,19 @@ final class RaceTests: XCTestCase {
         XCTAssertEqual(lineup.map(\.role), [.bench, .running, .next, .ready, .bench])
     }
 
-    /// Stamina is what is left: 100 minus the use of the 5-hour window and of the tighter week.
-    func testStaminaIsWhatIsLeftOfEachWindow() {
+    /// Each team shows how much is used, as Claude's own usage page does: of the 5-hour window and
+    /// of the tighter week (the whole week or a model's own).
+    func testEachTeamShowsHowMuchOfEachWindowIsUsed() {
         let r = Race.lineup(snapshot([team("cur", five: 3, week: 1, fable: 65)], current: "cur", next: nil),
                             policy: policy, order: ["cur"], now: now)[0]
-        XCTAssertEqual(r.fiveLeft, 97)
-        XCTAssertEqual(r.weekLeft, 35)
-        XCTAssertEqual(r.stamina, 35)
+        XCTAssertEqual(r.fiveUsed, 3)
+        XCTAssertEqual(r.weekUsed, 65)
+    }
+
+    func testUsageOverTheLimitShowsAsFull() {
+        let r = Race.lineup(snapshot([team("cur", five: 104, week: 1)], current: "cur", next: nil),
+                            policy: policy, order: ["cur"], now: now)[0]
+        XCTAssertEqual(r.fiveUsed, 100)
     }
 
     func testTeamsMissingFromTheConfigOrderComeLast() {

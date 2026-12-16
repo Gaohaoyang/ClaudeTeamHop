@@ -96,8 +96,8 @@ enum PanelFill {
                 sub = rate.map { "按当前速度：5 小时用量每小时 +\(Int($0.five.rounded()))%" } ?? ""
             } else {
                 head = "正在估算用量速度…"
-                let five = cur.fiveHour.map { "5 小时 \(Int(max(0, 100 - $0.utilization).rounded()))%" } ?? "5 小时 –"
-                sub = "\(cur.name) 剩余：\(five) · 周 \(Int(max(0, 100 - cur.weeklyPeak).rounded()))%"
+                let five = cur.fiveHour.map { "5 小时 \(Int(min(100, $0.utilization).rounded()))%" } ?? "5 小时 –"
+                sub = "\(cur.name) 已用：\(five) · 周 \(Int(min(100, cur.weeklyPeak).rounded()))%"
             }
             if !auto, snap.leaveReason == nil { sub += sub.isEmpty ? "自动切换已关" : " · 自动切换已关" }
         } else if snap != nil {
@@ -170,7 +170,7 @@ enum PanelFill {
             if let mi = snap?.missing[r.orgUuid], !mi.isEmpty { parts.append("缺 " + Snapshot.label(mi, blocked: snap?.blocked[r.orgUuid])) }
             if let p = snap?.pagesLabel(r.orgUuid) { parts.append(p) }
             return PanelRow(org: r.orgUuid, name: r.name, short: shorts[r.orgUuid] ?? r.name, role: r.role,
-                            fiveLeft: r.fiveLeft, weekLeft: r.weekLeft, detail: parts.joined(separator: " · "))
+                            fiveUsed: r.fiveUsed, weekUsed: r.weekUsed, detail: parts.joined(separator: " · "))
         }
         m.busy = s.busy
         m.autoOn = auto
@@ -178,33 +178,31 @@ enum PanelFill {
         m.tone = s.busy ? .busy : (cur?.error != nil || snap?.leaveReason != nil || snap.map { $0.current == nil } == true) ? .alert : .normal
     }
 
-    /// What is left of a team, in percent: the smaller of its 5 hours and its week, where a model's
-    /// own week counts as the week.
-    private static func left(_ u: OrgUsage) -> Double? {
-        let five = u.fiveHour.map { max(0, 100 - $0.utilization) }
-        let week = u.sevenDay == nil && u.modelPeak == nil ? nil : max(0, 100 - u.weeklyPeak)
-        return [five, week].compactMap { $0 }.min()
+    /// How much of a team is used, in percent: the fuller of its 5 hours and its week, where a
+    /// model's own week counts as the week.
+    private static func used(_ u: OrgUsage) -> Double? {
+        let five = u.fiveHour.map { min(100, $0.utilization) }
+        let week = u.sevenDay == nil && u.modelPeak == nil ? nil : min(100, u.weeklyPeak)
+        return [five, week].compactMap { $0 }.max()
     }
 
-    /// What the menu bar icon's ring shows: what is left of the team Desktop is on. Nil while a
-    /// switch or reset runs and when the team's usage could not be read.
-    static func left(_ s: PanelState) -> Double? {
+    /// What the menu bar icon's ring shows: how much of the team Desktop is on is used. Nil while
+    /// a switch or reset runs and when the team's usage could not be read.
+    static func used(_ s: PanelState) -> Double? {
         guard !s.busy, let u = s.snap?.currentUsage, u.error == nil else { return nil }
-        return left(u)
+        return used(u)
     }
 
-    /// The menu bar title: the team Desktop is on and what is left of it.
+    /// The menu bar title: the team Desktop is on and how much of it is used.
     static func title(_ s: PanelState, cfg: Config) -> (String, String) {
         if s.busy { return (s.resetting ? " 重置中…" : " 切换中…", "") }
         if let p = s.pending { return (p.reset ? " ↻ 重置" : " → \(cfg.shortName(p.team))", "") }
         guard let u = s.snap?.currentUsage else { return ("", "") }
         guard u.error == nil else { return (" \(cfg.shortName(u.name)) ?", "\(u.name)：\(u.error ?? "")") }
-        let five = u.fiveHour.map { max(0, 100 - $0.utilization) }
-        let left = left(u)
-        let text = " \(cfg.shortName(u.name)) " + (left.map { "\(Int($0.rounded()))%" } ?? "–")
-        func pct(_ v: Double?) -> String { v.map { "\(Int($0.rounded()))%" } ?? "–" }
-        let models = (u.models ?? []).map { "，\($0.name) 本周剩 \(Int(max(0, 100 - $0.utilization).rounded()))%" }.joined()
-        return (text, "\(u.name) 剩余额度：5 小时 \(pct(five))，本周 \(pct(u.sevenDay.map { max(0, 100 - $0.utilization) }))" + models)
+        func pct(_ v: Double?) -> String { v.map { "\(Int(min(100, $0).rounded()))%" } ?? "–" }
+        let text = " \(cfg.shortName(u.name)) " + pct(used(u))
+        let models = (u.models ?? []).map { "，\($0.name) 本周 \(pct($0.utilization))" }.joined()
+        return (text, "\(u.name) 已用：5 小时 \(pct(u.fiveHour?.utilization))，本周 \(pct(u.sevenDay?.utilization))" + models)
     }
 }
 

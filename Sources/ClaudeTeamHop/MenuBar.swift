@@ -7,7 +7,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let panel = PanelModel()
     private var popover: NSPopover!
     /// The percent the menu bar icon's ring shows now.
-    private var iconLeft: Int?
+    private var iconUsed: Int?
     /// Ticks once a second while the panel is open, for its countdowns.
     private var panelTick: Timer?
     /// The current team's usage over the last hours, to measure how fast it is used.
@@ -498,10 +498,10 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateTitle() {
         let state = panelState
         let (title, tip) = PanelFill.title(state, cfg: Config.load())
-        let left = PanelFill.left(state).map { Int($0.rounded()) }
-        if item.button?.image == nil || left != iconLeft {
-            iconLeft = left
-            let icon = StatusIcon.image(left: left.map(Double.init))
+        let used = PanelFill.used(state).map { Int($0.rounded()) }
+        if item.button?.image == nil || used != iconUsed {
+            iconUsed = used
+            let icon = StatusIcon.image(used: used.map(Double.init))
             icon.accessibilityDescription = "ClaudeTeamHop"
             item.button?.image = icon
         }

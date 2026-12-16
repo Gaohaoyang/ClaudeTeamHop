@@ -16,23 +16,13 @@ struct Runner: Equatable {
     var orgUuid: String
     var name: String
     var role: RaceRole
-    /// What is left of the 5-hour window and of the tighter week, in percent (nil: not known).
-    var fiveLeft: Double?
-    var weekLeft: Double?
+    /// How much of the 5-hour window and of the tighter week is used, in percent (nil: not known).
+    var fiveUsed: Double?
+    var weekUsed: Double?
     /// On the bench: what holds it, and when it can be switched to again.
     var why: String?
     var back: Date?
     var freeResets: Int = 0
-
-    /// The tighter of the two: what decides how long it can still run.
-    var stamina: Double? {
-        switch (fiveLeft, weekLeft) {
-        case let (f?, w?): return min(f, w)
-        case let (f?, nil): return f
-        case let (nil, w?): return w
-        default: return nil
-        }
-    }
 }
 
 /// One sample of the current team's usage, kept to measure how fast it is used.
@@ -75,8 +65,8 @@ enum Race {
                 r.role = u.orgUuid == snap.current ? .running : .bench
                 return r
             }
-            r.fiveLeft = u.fiveHour.map { max(0, 100 - $0.utilization) }
-            r.weekLeft = u.sevenDay == nil && u.modelPeak == nil ? nil : max(0, 100 - u.weeklyPeak)
+            r.fiveUsed = u.fiveHour.map { min(100, $0.utilization) }
+            r.weekUsed = u.sevenDay == nil && u.modelPeak == nil ? nil : min(100, u.weeklyPeak)
             if u.orgUuid == snap.current { r.role = .running }
             else if u.orgUuid == next { r.role = .next }
             else if policy.eligible(u) { r.role = .ready }

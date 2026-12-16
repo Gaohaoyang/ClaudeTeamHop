@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The panel's colors: ink on paper, plus three quiet colors for how much is left. No red.
+/// The panel's colors: ink on paper, plus three quiet colors for how much is used. No red.
 enum Palette {
     static func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
@@ -34,8 +34,8 @@ enum Palette {
         }
     }
 
-    /// Sage while plenty is left, ochre below 30%, clay below 10%.
-    static func left(_ left: Double) -> NSColor { left < 10 ? clay : left < 30 ? ochre : sage }
+    /// Sage while little is used, ochre from 70%, clay from 90%.
+    static func used(_ used: Double) -> NSColor { used >= 90 ? clay : used >= 70 ? ochre : sage }
 }
 
 
@@ -46,8 +46,9 @@ struct PanelRow: Identifiable, Equatable {
     var name: String
     var short: String
     var role: RaceRole
-    var fiveLeft: Double?
-    var weekLeft: Double?
+    /// Percent used of the 5-hour window and of the tighter week.
+    var fiveUsed: Double?
+    var weekUsed: Double?
     /// "3 小时 40 分后到 90%", "2 天 3 小时后回来 · Fable 周 87%".
     var detail: String
 }
@@ -131,6 +132,12 @@ struct PanelView: View {
             forecast
             Hairline()
             VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    Text("已用额度").font(.system(size: 9.5)).tracking(0.5).foregroundColor(Color(Palette.mute))
+                }
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
                 ForEach(Array(model.rows.enumerated()), id: \.element.id) { i, row in
                     if i > 0 { Hairline().padding(.leading, 62) }
                     TeamRow(row: row, busy: model.busy) { model.actions.switchTo(row.name) }
@@ -322,8 +329,8 @@ private struct TeamRow: View {
             }
             Spacer(minLength: 8)
             VStack(spacing: 6) {
-                LeftBar(label: "5 小时", left: row.fiveLeft)
-                LeftBar(label: "周", left: row.weekLeft)
+                UsedBar(label: "5 小时", used: row.fiveUsed)
+                UsedBar(label: "周", used: row.weekUsed)
             }
             .frame(width: 156)
         }
@@ -337,9 +344,10 @@ private struct TeamRow: View {
     }
 }
 
-private struct LeftBar: View {
+/// How much of a limit is used: the bar fills up as it is used.
+private struct UsedBar: View {
     var label: String
-    var left: Double?
+    var used: Double?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -347,18 +355,19 @@ private struct LeftBar: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color(Palette.ink).opacity(0.10))
-                    if let left {
-                        Capsule().fill(Color(Palette.left(left)))
-                            .frame(width: max(3, geo.size.width * left / 100))
+                    if let used, used >= 0.5 {
+                        Capsule().fill(Color(Palette.used(used)))
+                            .frame(width: max(3, geo.size.width * min(100, used) / 100))
                     }
                 }
             }
             .frame(height: 3)
-            Text(left.map { "\(Int($0.rounded()))%" } ?? "–")
+            Text(used.map { "\(Int($0.rounded()))%" } ?? "–")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .frame(width: 32, alignment: .trailing)
         }
-        .animation(.easeOut(duration: 0.8), value: left)
+        .animation(.easeOut(duration: 0.8), value: used)
+        .help(used.map { "\(label)已用 \(Int($0.rounded()))%" } ?? "\(label)用量未知")
     }
 }
 
@@ -451,10 +460,10 @@ final class PaperView: NSView {
 // MARK: status item icon
 
 enum StatusIcon {
-    /// A ring that shows how much of the current team is left, in percent: a full ring when
-    /// nothing is used, an empty one when it is used up, a faint ring alone when that is unknown.
+    /// A ring that fills as the current team is used, in percent: an empty ring when nothing is
+    /// used, a full one when it is used up, a faint ring alone when that is unknown.
     /// Drawn as a template so it follows the menu bar's color.
-    static func image(left: Double?) -> NSImage {
+    static func image(used: Double?) -> NSImage {
         let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
             let center = NSPoint(x: rect.midX, y: rect.midY)
             let radius: CGFloat = 5.9
@@ -463,9 +472,9 @@ enum StatusIcon {
             track.lineWidth = 1.8
             NSColor.black.withAlphaComponent(0.3).setStroke()
             track.stroke()
-            if let left, left > 0 {
+            if let used, used > 0 {
                 let arc = NSBezierPath()
-                arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - 360 * min(1, left / 100), clockwise: true)
+                arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - 360 * min(1, used / 100), clockwise: true)
                 arc.lineWidth = 1.8
                 arc.lineCapStyle = .round
                 NSColor.black.setStroke()
