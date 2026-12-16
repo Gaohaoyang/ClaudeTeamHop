@@ -13,6 +13,13 @@ enum AX {
     static func value(_ e: AXUIElement) -> String { (attr(e, kAXValueAttribute) as? String) ?? "" }
     static func enabled(_ e: AXUIElement) -> Bool { (attr(e, kAXEnabledAttribute) as? Bool) ?? true }
 
+    /// A yes/no attribute (Chromium gives some as 0 or 1); nil when the element does not have it.
+    static func flag(_ e: AXUIElement, _ name: String) -> Bool? {
+        guard let v = attr(e, name) else { return nil }
+        if let b = v as? Bool { return b }
+        return (v as? NSNumber).map { $0.intValue != 0 }
+    }
+
     static func label(_ e: AXUIElement) -> String {
         let t = str(e, kAXTitleAttribute)
         return t.isEmpty ? str(e, kAXDescriptionAttribute) : t

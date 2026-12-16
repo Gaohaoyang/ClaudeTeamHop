@@ -48,6 +48,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   its whole week is far from full, and a team is switched to only when both weeks have room.
   When Desktop's team menu closes before the target could be pressed (a click anywhere closes
   it), the menu is opened once more; a switch that still fails is tried again 2 minutes later.
+  Another menu that happens to be open inside Desktop (a page in the browser pane with a menu of
+  its own, a session's menu) is not taken for the team menu and is left alone. The team menu is
+  closed with its own button, never with a key press, which could land in the session in front.
   Turn it off with "自动切换" in the panel.
 - An automatic switch waits for sessions that are in the middle of a turn: a switch cuts a
   running turn off, throws its work away and loses its queued messages. It looks again every

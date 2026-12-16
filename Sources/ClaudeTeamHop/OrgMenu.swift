@@ -62,40 +62,86 @@ enum OrgMenu {
         AX.all(in: roots) { itemRoles.contains(AX.role($0)) }
     }
 
-    static func orgItem(_ roots: [AXUIElement], _ name: String) -> AXUIElement? {
-        menuItems(roots).first { orgName(AX.label($0)) == name }
+    static func orgItem(_ items: [AXUIElement], _ name: String) -> AXUIElement? {
+        items.first { orgName(AX.label($0)) == name }
     }
 
-    /// The current-org entry that opens the org submenu.
-    static func submenuTrigger(_ roots: [AXUIElement]) -> AXUIElement? {
-        menuItems(roots).first { (AX.attr($0, "AXHasPopup") as? Bool) == true || (AX.attr($0, "AXHasPopup") as? Int) == 1 }
+    // MARK: whose menu
+
+    /// Whether the team menu is open. Its button says so itself (aria-expanded). Menu entries on
+    /// screen do not: another menu of the app may be showing (a page in the browser pane with a
+    /// menu of its own, a session's menu), and on 12-16 one was taken for the team menu. A
+    /// button that does not say goes by what the entries say: the team menu names the team in
+    /// use, and its list of teams the others.
+    static func isOpen(expanded: Bool?, shown: [String], names: [String]) -> Bool {
+        expanded ?? shown.contains { l in names.contains(clean(l)) || orgName(l).map(names.contains) == true }
     }
 
-    /// Closes the open team menu with Escape, one level per press, and presses nothing when no
-    /// menu is showing: an Escape then goes to the session in front and stops its running turn.
-    /// `shown` counts the menu entries on screen, `settle` waits for a press to take effect.
-    /// Returns how many times it pressed.
+    /// The team menu's own entries among everything that shows: those that were not on screen
+    /// before it was opened. Each earlier entry takes out one entry of the same wording.
+    static func own<T>(_ shown: [T], before: [String], label: (T) -> String) -> [T] {
+        var left = before
+        return shown.filter { e in
+            guard let i = left.firstIndex(of: label(e)) else { return true }
+            left.remove(at: i)
+            return false
+        }
+    }
+
+    /// The entry that opens the list of teams: the one named after a team (the team in use).
+    /// Other entries open a submenu too ("Help"); only a menu that names no team falls back to
+    /// the first that does.
+    static func teamsEntry<T>(_ own: [T], names: [String], label: (T) -> String, opensMenu: (T) -> Bool) -> T? {
+        let openers = own.filter(opensMenu)
+        return openers.first { names.contains(clean(label($0))) } ?? openers.first
+    }
+
+    static func otherMenuText(_ shown: [String]) -> String {
+        let some = shown.prefix(3).map { l -> String in
+            let l = clean(l)
+            return l.count > 24 ? String(l.prefix(24)).trimmingCharacters(in: .whitespaces) + "…" : l
+        }.joined(separator: " / ")
+        return "Desktop 或 Chrome 里另开着一个菜单（\(some)\(shown.count > 3 ? " 等 \(shown.count) 项" : "")），不是 team 菜单，不去动它"
+    }
+
+    static func opensMenu(_ e: AXUIElement) -> Bool { AX.flag(e, "AXHasPopup") == true }
+
+    static func teamMenuOpen(names: [String], roots: [AXUIElement]) -> Bool {
+        isOpen(expanded: menuButton(roots, names: names).flatMap { AX.flag($0, "AXExpanded") },
+               shown: menuItems(roots).map(AX.label), names: names)
+    }
+
+    /// The team menu's own entries: `others` is what another menu was showing when it was opened.
+    static func ownItems(_ roots: [AXUIElement], others: [String]) -> [AXUIElement] {
+        own(menuItems(roots), before: others, label: AX.label)
+    }
+
+    /// Closes the team menu with its own button, which closes the menu and its list of teams at
+    /// once, and presses nothing when the team menu is not open. No key is sent: an Escape goes
+    /// to whatever has the keyboard, which may be the session in front (it stops the running
+    /// turn) or another page, and it has left the menu open. `settle` waits for a press to take
+    /// effect. The button opens and closes in turn, hence the odd limit: a menu whose state
+    /// reads wrong ends up closed. Returns how many times it pressed.
     @discardableResult
-    static func closeMenus(shown: () -> Int, press: () -> Void, settle: (Int) -> Void, limit: Int = 2) -> Int {
+    static func closeMenu(open: () -> Bool, press: () -> Void, settle: () -> Void, limit: Int = 3) -> Int {
         var presses = 0
-        while presses < limit {
-            let before = shown()
-            guard before > 0 else { break }
+        while presses < limit, open() {
             press()
             presses += 1
-            settle(before)
+            settle()
         }
         return presses
     }
 
-    static func closeMenus(_ pid: pid_t, roots: () -> [AXUIElement]) {
-        closeMenus(shown: { menuItems(roots()).count },
-                   press: { AX.key(pid, AX.escape) },
-                   settle: { before in
-                       // A closing menu stays in the tree until its animation ends.
-                       _ = waitFor(1, every: 0.1) { menuItems(roots()).count != before ? true : nil }
-                       usleep(100_000)
-                   })
+    static func closeMenu(names: [String], roots: () -> [AXUIElement]) {
+        func open() -> Bool { teamMenuOpen(names: names, roots: roots()) }
+        closeMenu(open: open,
+                  press: { if let b = menuButton(roots(), names: names) { _ = AX.press(b) } },
+                  settle: {
+                      _ = waitFor(2, every: 0.1) { open() ? nil : true }
+                      usleep(100_000)
+                  })
+        if open() { Log.info("team 菜单没关上，还开着") }
     }
 
     static func findButton(names: [String], roots: () -> [AXUIElement], wait: TimeInterval) -> AXUIElement? {
@@ -109,39 +155,54 @@ enum OrgMenu {
 
     /// Opens the org submenu and returns the org names it lists (then closes it).
     static func discover(names: [String], app: AXUIElement, pid: pid_t, roots: () -> [AXUIElement]) -> [String]? {
-        guard let button = findButton(names: names, roots: roots, wait: 10) else { Log.info("discover: 找不到菜单按钮"); return nil }
-        guard openMenu(names: names, roots: roots) else { Log.info("discover: 菜单没弹出来"); _ = button; return nil }
-        guard let trigger = waitFor(4, { submenuTrigger(roots()) }) else {
-            Log.info("discover: 没有带子菜单的项；看到 \(menuItems(roots()).map { AX.label($0) + "/" + String(describing: AX.attr($0, "AXHasPopup")) })")
-            closeMenus(pid, roots: roots); return nil
+        guard findButton(names: names, roots: roots, wait: 10) != nil else { Log.info("discover: 找不到菜单按钮"); return nil }
+        guard let others = openMenu(names: names, roots: roots) else { Log.info("discover: 菜单没弹出来"); return nil }
+        func mine() -> [AXUIElement] { ownItems(roots(), others: others) }
+        guard let trigger = waitFor(4, { teamsEntry(mine(), names: names, label: AX.label, opensMenu: opensMenu) }) else {
+            Log.info("discover: 没有带子菜单的项；看到 \(mine().map { AX.label($0) + "/" + String(describing: AX.attr($0, "AXHasPopup")) })")
+            closeMenu(names: names, roots: roots); return nil
         }
         _ = AX.press(trigger)
         let found = waitFor(4) { () -> [String]? in
-            let n = menuItems(roots()).compactMap { orgName(AX.label($0)) }
+            let n = mine().compactMap { orgName(AX.label($0)) }
             return n.isEmpty ? nil : n
         }
-        closeMenus(pid, roots: roots)
+        closeMenu(names: names, roots: roots)
         return found
     }
 
-    /// Opens the team menu. A page that has just loaded draws the button, then replaces it
-    /// when it finishes starting up, so: let the page settle, look the button up again before
-    /// every press, and never press while the menu is already open (that would close it).
-    static func openMenu(names: [String], roots: () -> [AXUIElement], attempts: Int = 4) -> Bool {
+    /// Opens the team menu and returns what another menu of the app was showing at that moment
+    /// (nothing, as a rule); nil when the team menu would not open. A page that has just loaded
+    /// draws the button, then replaces it when it finishes starting up, so: let the page settle,
+    /// look the button up again before every press, and never press while the menu is already
+    /// open (that would close it).
+    static func openMenu(names: [String], roots: () -> [AXUIElement], attempts: Int = 4) -> [String]? {
         Thread.sleep(forTimeInterval: 1.5)
+        var others: [String] = []
+        // Open, and drawn: the button may say so a moment before the entries are there.
+        func ready() -> Bool {
+            let r = roots()
+            return teamMenuOpen(names: names, roots: r) && !ownItems(r, others: others).isEmpty
+        }
         for i in 0..<attempts {
-            if !menuItems(roots()).isEmpty { return true }
-            guard let button = menuButton(roots(), names: names) else {
+            let r = roots()
+            guard let button = menuButton(r, names: names) else {
                 Thread.sleep(forTimeInterval: 1); continue
             }
-            if (AX.attr(button, "AXExpanded") as? Bool) == true,
-               waitFor(2, { menuItems(roots()).isEmpty ? nil : true }) != nil { return true }
-            _ = AX.press(button)
-            if waitFor(3, { menuItems(roots()).isEmpty ? nil : true }) != nil { return true }
+            let shown = menuItems(r).map(AX.label)
+            if isOpen(expanded: AX.flag(button, "AXExpanded"), shown: shown, names: names) {
+                if waitFor(2, { ready() ? true : nil }) != nil { return others }
+            } else {
+                // The team menu is closed, so whatever shows belongs to another menu.
+                if !shown.isEmpty, shown != others { Log.info(otherMenuText(shown)) }
+                others = shown
+                _ = AX.press(button)
+                if waitFor(3, { ready() ? true : nil }) != nil { return others }
+            }
             Log.info("team 菜单第 \(i + 1) 次没弹出来，重试")
             Thread.sleep(forTimeInterval: 1.5)
         }
-        return false
+        return nil
     }
 
     static let confirmLabels: Set<String> = ["Switch organization", "Switch organisation", "切换组织"]
@@ -166,15 +227,17 @@ enum OrgMenu {
         var found: AXUIElement?
         var attempt = 1
         while found == nil {
-            guard openMenu(names: names, roots: roots) else { return .failed("team 菜单按了 4 次都没弹出来") }
-            found = waitFor(1.5) { orgItem(roots(), target) }
-            if found == nil, let trigger = waitFor(4, { submenuTrigger(roots()) }) {
+            guard let others = openMenu(names: names, roots: roots) else { return .failed("team 菜单按了 4 次都没弹出来") }
+            func mine() -> [AXUIElement] { ownItems(roots(), others: others) }
+            found = waitFor(1.5) { orgItem(mine(), target) }
+            if found == nil, let trigger = waitFor(4, { teamsEntry(mine(), names: names, label: AX.label, opensMenu: opensMenu) }) {
                 _ = AX.press(trigger)
-                found = waitFor(3) { orgItem(roots(), target) }
+                found = waitFor(3) { orgItem(mine(), target) }
             }
             if found != nil { break }
-            let seen = menuItems(roots()).map(AX.label)
-            closeMenus(pid, roots: roots)
+            // Entries of another menu do not count: with the team menu gone, nothing was seen.
+            let seen = teamMenuOpen(names: names, roots: roots()) ? mine().map(AX.label) : []
+            closeMenu(names: names, roots: roots)
             guard retryAfterMiss(seen: seen, attempt: attempt) else { return .failed(missText(target, seen: seen)) }
             Log.info("team 菜单打开后又关掉了（可能被一次点击或按键关掉），再开一次")
             attempt += 1
