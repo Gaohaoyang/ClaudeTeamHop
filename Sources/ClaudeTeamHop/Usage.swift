@@ -2,7 +2,7 @@ import CommonCrypto
 import Foundation
 import Security
 
-struct UsageWindow: Codable {
+struct UsageWindow: Codable, Equatable {
     var utilization: Double   // 0–100
     var resetsAt: Date?
 }
@@ -25,7 +25,7 @@ struct ModelLimit: Codable, Equatable {
     }
 }
 
-struct OrgUsage: Codable {
+struct OrgUsage: Codable, Equatable {
     var orgUuid: String
     var name: String
     var fiveHour: UsageWindow?

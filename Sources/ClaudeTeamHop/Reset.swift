@@ -145,6 +145,8 @@ enum Reset {
     struct Report: Equatable {
         var outcome: Outcome
         var text: String
+        /// After a reset that happened: the team's usage as read right after it.
+        var after: OrgUsage? = nil
     }
 
     /// A rehearsal goes through every step, presses no reset button and switches no team. It is
@@ -200,7 +202,7 @@ enum Reset {
             let left = after.reset?.left ?? 0
             text += left > 0 ? "；这个 team 还剩 \(left) 次免费重置" : "；这个 team 的免费重置用完了"
             if policy.leaveReason(after) != nil { text += "；但用量还在切换阈值以上" }
-            return Report(outcome: .done, text: text)
+            return Report(outcome: .done, text: text, after: after)
         }
         return Report(outcome: .failed, text: after.error == nil
             ? "免费重置没成功：点了 Reset for free，但用量和重置次数都没有变"

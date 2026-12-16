@@ -51,6 +51,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var snoozeUntil: Date?
     private var lastNoTargetNotice: Date?
     private var resetting = false
+    /// The team's usage as read right after a free reset, until a snapshot taken after it is in.
+    private var afterReset: OrgUsage?
     /// Teams whose free reset was tried without success, and until when it is left alone.
     private var resetHold: [String: Date] = [:]
 
@@ -172,8 +174,14 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         refreshing = true
         DispatchQueue.global(qos: .utility).async {
             var cfg = Config.load()
-            let snap = Snapshot.take(&cfg)
+            var snap = Snapshot.take(&cfg)
             DispatchQueue.main.async {
+                // A refresh that was under way when a free reset happened read the team before
+                // it: the reading taken after the reset stays.
+                if let after = self.afterReset {
+                    snap.adopt(after, policy: cfg.policy)
+                    self.afterReset = nil
+                }
                 self.snapshot = snap
                 self.refreshing = false
                 self.record(snap.currentUsage)
@@ -359,6 +367,13 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 case .rehearsed:
                     // A rehearsal must not go on to switch either.
                     self.snoozeUntil = Date().addingTimeInterval(30 * 60)
+                }
+                // Show the usage read after the reset at once: the full refresh that follows
+                // takes a while, and until it is back the snapshot is the one from before.
+                if let after = report.after {
+                    self.afterReset = after
+                    self.snapshot?.adopt(after, policy: cfg.policy)
+                    self.record(after)
                 }
                 self.updateTitle()
                 self.refresh()

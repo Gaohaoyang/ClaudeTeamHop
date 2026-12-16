@@ -96,6 +96,16 @@ struct Snapshot {
 
     var currentUsage: OrgUsage? { usages.first { $0.orgUuid == current } }
 
+    /// Puts a reading of one team that is newer than the snapshot's into it, and judges again
+    /// whether to leave when it is the team Desktop is on. A free reset empties a team's limits
+    /// in a moment, and the next snapshot of every team is seconds to most of a minute away.
+    /// An older reading, or one that failed, changes nothing.
+    mutating func adopt(_ u: OrgUsage, policy: Policy) {
+        guard u.error == nil, let i = usages.firstIndex(where: { $0.orgUuid == u.orgUuid }), usages[i].fetchedAt < u.fetchedAt else { return }
+        usages[i] = u
+        if u.orgUuid == current { leaveReason = policy.leaveReason(u) }
+    }
+
     static func take(_ cfg: inout Config) -> Snapshot {
         let current = Reset.rehearseAs ?? DesktopLog.currentOrg()
         let usages = Usage.all(&cfg)

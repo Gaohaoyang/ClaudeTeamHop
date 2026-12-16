@@ -228,6 +228,20 @@ final class ResetRunTests: XCTestCase {
         XCTAssertEqual(r.report.text, "已用掉一次免费重置：Team 5 小时 90% → 1%，周 45% → 6%；这个 team 的免费重置用完了")
     }
 
+    /// The step hands on the usage it read after the reset, so that the app can show it at once
+    /// instead of the number from before until its next full refresh is back.
+    func testItHandsOnTheUsageItReadAfterTheReset() {
+        let r = run([usage(90, weekly: 45, offer: offer()), usage(1, weekly: 6, offer: offer(left: 0, usable: false))])
+        XCTAssertEqual(r.report.after?.fiveHour?.utilization, 1)
+        XCTAssertEqual(r.report.after?.sevenDay?.utilization, 6)
+        XCTAssertEqual(r.report.after?.reset?.left, 0)
+    }
+
+    func testAResetThatDidNotHappenHandsOnNoUsage() {
+        XCTAssertNil(run([usage(90, weekly: 45, offer: offer())]).report.after)
+        XCTAssertNil(run([usage(90, weekly: 45, offer: offer())], dryRun: true).report.after)
+    }
+
     func testItSaysHowManyResetsAreLeft() {
         let after = ResetOffer(grants: offer(left: 0, usable: false).grants + [ResetGrant(id: "second", label: nil, resetsLeft: 1, endsAt: nil, clears: ["five_hour"], givesBackWeekly: false)],
                                usableId: nil, cooldownUntil: now.addingTimeInterval(90), weeklyGivenBack: nil)
