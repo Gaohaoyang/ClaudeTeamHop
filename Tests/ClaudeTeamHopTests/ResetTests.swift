@@ -205,6 +205,32 @@ final class ResetButtonTests: XCTestCase {
         XCTAssertFalse(ResetButton.speaksOfReset(["Verify it\u{2019}s you", "We sent a code to your email", "Cancel", "Continue"]))
         XCTAssertFalse(ResetButton.speaksOfReset([]))
     }
+
+    /// Nothing here is left with Escape: the key goes to whatever has the keyboard, which may be
+    /// the session in front (it stops the running turn), and on 12-16 it left a menu open. A
+    /// confirmation that is not confirmed is left with its own button.
+    func testAConfirmationIsLeftWithItsOwnButton() {
+        XCTAssertEqual(ResetButton.dismiss(among: ["Save for later", "Use now"]), 0)
+        XCTAssertEqual(ResetButton.dismiss(among: ["Use now", "Cancel"]), 1)
+        XCTAssertEqual(ResetButton.dismiss(among: ["", "Verify", "Not now\u{200B}"]), 2)
+    }
+
+    func testADialogWithNoButtonThatLeavesItIsLeftOpen() {
+        XCTAssertNil(ResetButton.dismiss(among: ["Verify", "Continue"]))
+        XCTAssertNil(ResetButton.dismiss(among: []))
+    }
+
+    func testSettingsIsClosedWithItsCloseButton() {
+        XCTAssertEqual(ResetButton.closeButton(among: ["Account", "Usage", "Appearance", "Close", "Add"]), 3)
+        XCTAssertEqual(ResetButton.closeButton(among: ["账户", "关闭"]), 1)
+        XCTAssertNil(ResetButton.closeButton(among: ["Account", "Usage", "Close chat"]))
+    }
+
+    /// What the log and the notice say about a dialog that could not be left.
+    func testADialogLeftOpenIsSaid() {
+        XCTAssertEqual(ResetButton.leftOpenText(dismissed: true), "")
+        XCTAssertEqual(ResetButton.leftOpenText(dismissed: false), "；它还开着，要在 Desktop 里手动关掉")
+    }
 }
 
 /// The whole step: look again, press, and say what came of it.

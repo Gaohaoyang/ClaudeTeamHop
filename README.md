@@ -80,7 +80,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   Usage in Desktop from the app menu, presses "Reset for free" and the confirmation that
   follows, closes Settings and gives the front app back. That takes a few seconds, during which
   Desktop has the keyboard. A dialog that does not speak of resetting, or whose confirming
-  button is not clear, is closed without a press. Whether the reset happened is read from the
+  button is not clear, is not confirmed: it is left with its own button (Cancel, Save for
+  later). Settings is closed with its Close button. No Escape is sent anywhere: the key goes to
+  whatever has the keyboard, which may be the session in front. Whether the reset happened is read from the
   team's usage afterwards; when it did not (no button, Settings closed twice, nothing changed),
   the team is switched as before. `reset-check` opens the same page and says whether the button
   is there, pressing nothing.

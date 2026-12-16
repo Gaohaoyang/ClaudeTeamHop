@@ -17,6 +17,9 @@ enum ResetButton {
     static let dismissing: Set<String> = ["cancel", "close", "dismiss", "not now", "back", "go back", "save for later",
                                           "取消", "关闭"]
 
+    /// Labels of the button that closes Settings.
+    static let closing: Set<String> = ["close", "close settings", "关闭"]
+
     /// "Reset for free", as the Usage page labels the button.
     /// Whether a role is one Desktop gives a button. A button that opens a dialog or a menu
     /// (aria-haspopup) comes as a pop-up button, and the reset button is one whenever its reset
@@ -37,6 +40,28 @@ enum ResetButton {
         if candidates.count == 1 { return candidates[0] }
         let saying = candidates.filter { named[$0].contains("reset") }
         return saying.count == 1 ? saying[0] : nil
+    }
+
+    /// Of a dialog's buttons, the one that leaves it without confirming (Cancel, Save for
+    /// later); nil when it has none. Nothing here is left with Escape: the key goes to whatever
+    /// has the keyboard, which may be the session in front (it stops the running turn).
+    static func dismiss(among labels: [String]) -> Int? {
+        labels.firstIndex { dismissing.contains(OrgMenu.clean($0).lowercased()) }
+    }
+
+    /// Of Settings' buttons, its own Close button.
+    static func closeButton(among labels: [String]) -> Int? {
+        labels.firstIndex { closing.contains(OrgMenu.clean($0).lowercased()) }
+    }
+
+    static func leftOpenText(dismissed: Bool) -> String { dismissed ? "" : "；它还开着，要在 Desktop 里手动关掉" }
+
+    /// Leaves a dialog that is not confirmed with its own button; false when it has none or the
+    /// button could not be pressed, and the dialog stays.
+    private static func leave(_ buttons: [AXUIElement], _ labels: [String]) -> Bool {
+        guard let i = dismiss(among: labels), AX.press(buttons[i]) else { return false }
+        Thread.sleep(forTimeInterval: 0.5)
+        return true
     }
 
     /// Whether a dialog that came up after the button is the reset's own confirmation: something
@@ -140,15 +165,17 @@ enum ResetButton {
             return seen
         }
 
-        /// Puts Desktop back the way it was found.
+        /// Puts Desktop back the way it was found. Settings is closed with its own Close button.
         func close() {
-            if opened, settingsDialog() != nil {
-                AX.key(app.processIdentifier, AX.escape)
-                if waitFor(3, every: 0.3, { self.settingsDialog() == nil ? true : nil }) == nil,
-                   let settings = settingsDialog(),
-                   let button = AX.first(in: [settings], { ResetButton.isButton(AX.role($0)) && ["Close", "Close settings", "关闭"].contains(AX.label($0)) }) {
-                    _ = AX.press(button)
+            if opened {
+                for _ in 0..<2 {
+                    guard let settings = settingsDialog() else { break }
+                    let buttons = AX.all(in: [settings]) { ResetButton.isButton(AX.role($0)) }
+                    guard let i = ResetButton.closeButton(among: buttons.map(AX.label)) else { break }
+                    _ = AX.press(buttons[i])
+                    if waitFor(3, every: 0.3, { self.settingsDialog() == nil ? true : nil }) != nil { break }
                 }
+                if settingsDialog() != nil { Log.info("Settings 没关上，还开着：在 Desktop 里手动关一下") }
             }
             // (A fresh look at Desktop: the values of an existing object only move with a run loop.)
             if let front, front.processIdentifier != app.processIdentifier,
@@ -215,19 +242,15 @@ enum ResetButton {
         let seen = "看到的按钮：\(labels.filter { !$0.isEmpty }.joined(separator: " / "))"
         let texts = [AX.label(dialog)] + AX.all(in: [dialog]) { ["AXStaticText", "AXHeading"].contains(AX.role($0)) }.map { AX.value($0) + AX.label($0) } + labels
         guard speaksOfReset(texts) else {
-            AX.key(app.processIdentifier, AX.escape)
-            Thread.sleep(forTimeInterval: 0.5)
-            return .notPressed("点了 Reset for free 之后弹出的不是重置确认框（「\(AX.label(dialog))」，\(seen)），没有点")
+            let title = AX.label(dialog)
+            return .notPressed("点了 Reset for free 之后弹出的不是重置确认框（「\(title)」，\(seen)），没有点" + leftOpenText(dismissed: leave(buttons, labels)))
         }
         guard let pick = confirm(among: labels) else {
-            AX.key(app.processIdentifier, AX.escape)
-            Thread.sleep(forTimeInterval: 0.5)
-            return .notPressed("重置确认框里认不出哪个是确认按钮（\(seen)），没有点")
+            return .notPressed("重置确认框里认不出哪个是确认按钮（\(seen)），没有点" + leftOpenText(dismissed: leave(buttons, labels)))
         }
         Log.info("Desktop 弹出重置确认框「\(AX.label(dialog))」，点「\(labels[pick])」")
         guard AX.press(buttons[pick]) else {
-            AX.key(app.processIdentifier, AX.escape)
-            return .notPressed("按不下重置确认框里的「\(labels[pick])」")
+            return .notPressed("按不下重置确认框里的「\(labels[pick])」" + leftOpenText(dismissed: leave(buttons, labels)))
         }
         // The confirmation stays up while the reset is on its way.
         _ = waitFor(40, every: 0.5) { AX.all(in: visit.roots, isDialog).contains { same($0, dialog) } ? nil : true }
