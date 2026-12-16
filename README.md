@@ -11,8 +11,8 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   forecast of which team is in use when at the current pace, and every team with its role
   (当前 current, 下一个 next, 可用 can be switched to, 等恢复 waiting for a limit to reset), what
   is left of its 5-hour window and week, when a team that is waiting comes back, the core
-  connectors it is missing (the tooltip marks the ones the team has not opened to you), and a
-  button for every command. Click a team to switch to it (after a confirmation). The pace is
+  connectors it is missing (marking the ones the team has not opened to you), and a button for
+  every command. Nothing is cut short: long names and lists wrap. Click a team to switch to it (after a confirmation). The pace is
   measured from the last hour of usage readings, or taken as the window's average until there
   are enough.
 

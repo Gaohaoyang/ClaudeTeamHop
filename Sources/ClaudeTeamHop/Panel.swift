@@ -40,8 +40,6 @@ struct PanelRow: Identifiable, Equatable {
     var weekLeft: Double?
     /// "3 小时 40 分后到 90%", "2 天 3 小时后回来 · Fable 周 87%".
     var detail: String
-    /// The same at full length, for the tooltip.
-    var full = ""
 }
 
 /// A strip of the forecast: the stretch one team is in use.
@@ -50,6 +48,8 @@ struct LegBar: Identifiable, Equatable {
     var short: String
     var fraction: Double
     var color: NSColor
+    /// "Borealis 今天 13:00 – 明天 02:10，5 小时到 90%", for the tooltip.
+    var range = ""
     /// No team can be used in this stretch.
     var idle = false
 }
@@ -105,7 +105,7 @@ private extension Color {
 
 struct PanelView: View {
     @ObservedObject var model: PanelModel
-    static let width: CGFloat = 400
+    static let width: CGFloat = 520
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -138,7 +138,6 @@ struct PanelView: View {
                 Text(model.subline)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(.white.opacity(0.85))
-                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -159,7 +158,7 @@ struct PanelView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(b.text).font(.system(size: 12, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 if let d = b.detail {
-                    Text(d).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(2)
+                    Text(d).font(.system(size: 10)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 4)
@@ -176,7 +175,6 @@ struct PanelView: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Text(model.status.isEmpty ? " " : model.status)
                 .font(.system(size: 11))
-                .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Text(model.updated).font(.system(size: 10)).foregroundColor(.secondary)
@@ -210,6 +208,7 @@ struct PanelView: View {
                                     .lineLimit(1)
                             }
                         }
+                        .help(leg.range)
                         .frame(width: max(2, leg.fraction * (geo.size.width - CGFloat(model.legs.count) * 1.5)))
                     }
                 }
@@ -286,15 +285,15 @@ private struct TeamRow: View {
         HStack(spacing: 8) {
             RoleChip(role: row.role)
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                Text(row.detail).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
+                Text(row.name).font(.system(size: 12, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                Text(row.detail).font(.system(size: 10)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
             VStack(spacing: 3) {
                 LeftBar(label: "5 小时", left: row.fiveLeft)
                 LeftBar(label: "周", left: row.weekLeft)
             }
-            .frame(width: 132)
+            .frame(width: 150)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
@@ -303,7 +302,7 @@ private struct TeamRow: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { if clickable { tap() } }
-        .help(row.full + (clickable ? "\n点一下切到 \(row.name)" : ""))
+        .help(clickable ? "点一下切到 \(row.name)" : row.name)
     }
 }
 

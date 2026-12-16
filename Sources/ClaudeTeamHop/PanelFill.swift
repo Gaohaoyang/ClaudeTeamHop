@@ -96,7 +96,8 @@ enum PanelFill {
                 sub = rate.map { "按当前速度：5 小时用量每小时 +\(Int($0.five.rounded()))%" } ?? ""
             } else {
                 head = "正在估算用量速度…"
-                sub = "\(cur.name)：\(cur.line)"
+                let five = cur.fiveHour.map { "5 小时 \(Int(max(0, 100 - $0.utilization).rounded()))%" } ?? "5 小时 –"
+                sub = "\(cur.name) 剩余：\(five) · 周 \(Int(max(0, 100 - cur.weeklyPeak).rounded()))%"
             }
             if !auto, snap.leaveReason == nil { sub += sub.isEmpty ? "自动切换已关" : " · 自动切换已关" }
         } else if snap != nil {
@@ -108,7 +109,7 @@ enum PanelFill {
         // Banner with the buttons for a switch or reset that is due.
         if let p = s.pending, !s.busy {
             if let since = p.waitingSince {
-                let names = p.running.prefix(3).map { "「\($0.prefix(18))」" }.joined() + (p.running.count > 3 ? "等" : "")
+                let names = p.running.map { "「\($0)」" }.joined()
                 m.banner = Banner(text: "等会话结束再切到 \(p.team)（已等 \(mmss(now.timeIntervalSince(since)))）", detail: names, switchNow: true)
             } else {
                 let left = max(0, Int(p.fireAt.timeIntervalSince(now)))
@@ -123,7 +124,7 @@ enum PanelFill {
         var status = s.lastStatus
         if let held = s.chromeHeld { status = "Chrome 扩展先留在 \(cfg.name(of: held))，Desktop 重连 Chrome 后自动跟过来" + (status.isEmpty ? "" : "｜\(status)") }
         if status.isEmpty, s.refreshing { status = "正在刷新用量…" }
-        m.status = String(status.prefix(160))
+        m.status = status
         m.updated = snap.map { Log.stamp($0.at).suffix(8).prefix(5) + " 更新" } ?? ""
 
         // Forecast strip over the next 24 hours.
@@ -132,11 +133,12 @@ enum PanelFill {
             let roles = Dictionary(lineup.map { ($0.orgUuid, $0.role) }, uniquingKeysWith: { a, _ in a })
             for (i, leg) in forecast.legs.enumerated() {
                 let f = leg.end.timeIntervalSince(leg.start) / horizon
-                bars.append(LegBar(id: i, short: short(leg.org), fraction: f, color: Palette.role(roles[leg.org] ?? .ready)))
+                let range = "\(short(leg.org)) \(Race.clock(leg.start, now: now)) – \(Race.clock(leg.end, now: now))" + (leg.why.map { "，\($0)" } ?? "")
+                bars.append(LegBar(id: i, short: short(leg.org), fraction: f, color: Palette.role(roles[leg.org] ?? .ready), range: range))
             }
             if let out = forecast.runsOutAt {
                 bars.append(LegBar(id: bars.count, short: "无可用", fraction: now.addingTimeInterval(horizon).timeIntervalSince(out) / horizon,
-                                   color: Palette.bench, idle: true))
+                                   color: Palette.bench, range: "\(Race.clock(out, now: now)) 起没有可用的 team", idle: true))
                 m.forecastText = "按当前速度，额度可用到 \(Race.clock(out, now: now))"
             } else {
                 m.forecastText = "按当前速度，24 小时内额度都够用"
@@ -165,15 +167,10 @@ enum PanelFill {
                 if let why = r.why { parts.append(why) }
             }
             if r.freeResets > 0, r.role != .bench || r.why != "读不到用量" { parts.append("免费重置 \(r.freeResets) 次") }
-            if let mi = snap?.missing[r.orgUuid], !mi.isEmpty { parts.append("缺 " + mi.joined(separator: "、")) }
+            if let mi = snap?.missing[r.orgUuid], !mi.isEmpty { parts.append("缺 " + Snapshot.label(mi, blocked: snap?.blocked[r.orgUuid])) }
             if let p = snap?.pagesLabel(r.orgUuid) { parts.append(p) }
-            var full = parts
-            if let mi = snap?.missing[r.orgUuid], !mi.isEmpty, let i = full.firstIndex(where: { $0.hasPrefix("缺 ") }) {
-                full[i] = "缺 " + Snapshot.label(mi, blocked: snap?.blocked[r.orgUuid])
-            }
             return PanelRow(org: r.orgUuid, name: r.name, short: shorts[r.orgUuid] ?? r.name, role: r.role,
-                            fiveLeft: r.fiveLeft, weekLeft: r.weekLeft, detail: parts.joined(separator: " · "),
-                            full: full.joined(separator: "\n"))
+                            fiveLeft: r.fiveLeft, weekLeft: r.weekLeft, detail: parts.joined(separator: " · "))
         }
         m.busy = s.busy
         m.autoOn = auto
