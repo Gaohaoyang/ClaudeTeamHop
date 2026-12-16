@@ -60,6 +60,15 @@ struct ResetOffer: Codable, Equatable {
     }
 }
 
+/// A team that cannot be switched to as it is, but can once its free reset is used there.
+struct ResetFallback: Equatable {
+    var orgUuid: String
+    var name: String
+    var grant: ResetGrant
+    var fiveHourAfter: Double
+    var weeklyAfter: Double
+}
+
 enum ResetVerdict: Equatable {
     case use(ResetGrant, fiveHourAfter: Double, weeklyAfter: Double)
     case skip(String)
@@ -87,6 +96,27 @@ extension Policy {
             return .skip("重置后预计 \(m.name) 周用量还是 \(Int(m.utilization.rounded()))%，不够用")
         }
         return .use(grant, fiveHourAfter: five, weeklyAfter: weekly)
+    }
+}
+
+extension Policy {
+    /// When no team can be switched to as it is: the team whose free reset, used right after
+    /// switching there, would make it one. Fewer missing core connectors first, then the most
+    /// of the week left after the reset, then the emptier 5 hours. The current team is not one:
+    /// its own reset is what the threshold uses first.
+    func resetFallback(_ usages: [OrgUsage], current: String?, missing: [String: [String]]) -> ResetFallback? {
+        let options = usages.compactMap { u -> (fb: ResetFallback, missing: Int, week: Double)? in
+            guard u.orgUuid != current, u.error == nil, case .use(let g, let five, let weekly) = resetVerdict(u) else { return nil }
+            // A model's own week comes back with "seven_day_overage_included" (see `resetVerdict`).
+            let model = g.clears.contains("seven_day_overage_included") ? 0 : (u.modelPeak?.utilization ?? 0)
+            return (ResetFallback(orgUuid: u.orgUuid, name: u.name, grant: g, fiveHourAfter: five, weeklyAfter: weekly),
+                    missing[u.orgUuid]?.count ?? 0, max(weekly, model))
+        }
+        return options.min { a, b in
+            if a.missing != b.missing { return a.missing < b.missing }
+            if abs(a.week - b.week) > 1 { return a.week < b.week }
+            return a.fb.fiveHourAfter < b.fb.fiveHourAfter
+        }?.fb
     }
 }
 

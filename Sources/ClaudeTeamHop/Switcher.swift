@@ -8,6 +8,9 @@ struct SwitchOptions {
     var forceChromeFallback = false
     /// What started the switch; written to the log and the report.
     var trigger = "命令行"
+    /// Use the target team's free reset as soon as Desktop is on it (the fallback when no team
+    /// could be switched to as it was; see `Policy.resetFallback`).
+    var resetThere = false
 }
 
 struct SwitchReport: Codable {
@@ -31,6 +34,8 @@ struct SwitchReport: Codable {
     var sessionSync: String
     var seconds: Int
     var summary: String
+    /// What came of the target's free reset, when the switch was to use it.
+    var reset: String? = nil
 
     /// Ends a hold: records what became of Chrome, in the summary too.
     mutating func closeHold(chrome text: String, ok: Bool) {
@@ -63,6 +68,12 @@ enum Switcher {
     /// Chrome there at once: its connection to Chrome is signed in on another org, and Desktop
     /// dials again only when the relay drops that connection (every 40 min to 4 h) or after a
     /// restart, at the first use of Chrome.
+    /// Whether to use the target's free reset now: asked for, and Desktop is on that team. It
+    /// comes before the relay, which would otherwise wake sessions into the limit again.
+    static func usesResetThere(_ options: SwitchOptions, desktopOk: Bool, desktopOn: String?, target: String?) -> Bool {
+        options.resetThere && desktopOk && desktopOn != nil && desktopOn == target
+    }
+
     static func restartForChrome(target: String, bridge: DesktopLog.Bridge) -> Bool {
         bridge.org.map { $0 != target } ?? false
     }
@@ -380,6 +391,16 @@ enum Switcher {
             }
         }
 
+        // 2c. The fallback target is at its limit: use its free reset before anyone runs there.
+        var reset: String?
+        if usesResetThere(options, desktopOk: desktopOk, desktopOn: DesktopLog.currentOrg(), target: team.orgUuid),
+           let org = team.orgUuid {
+            reset = Reset.run(org: org, name: team.name, policy: cfg.policy).text
+        } else if options.resetThere {
+            reset = "没用：Desktop 不在 \(team.name)"
+        }
+        if let reset { Log.info("免费重置：\(reset)") }
+
         // 3. Relay to sessions the switch hurt, and to sessions stuck on a usage limit
         var affected: [(id: String, reason: String)] = []
         var relay = "无需接力"
@@ -439,11 +460,12 @@ enum Switcher {
         Log.info("Connector：\(connectors)")
 
         let secs = Int(Date().timeIntervalSince(t0))
-        let summary = (desktopOk && chromeOk ? "已切到 \(team.name)" : "切换未完成") + "｜原因：\(options.trigger)｜会话：\(sessionSync)｜Desktop：\(desktop)｜Chrome：\(chrome)｜登录：\(signIn)｜接力：\(relay)｜Connector：\(connectors)"
+        let summary = (desktopOk && chromeOk ? "已切到 \(team.name)" : "切换未完成") + "｜原因：\(options.trigger)｜会话：\(sessionSync)｜Desktop：\(desktop)｜Chrome：\(chrome)｜登录：\(signIn)" + (reset.map { "｜免费重置：\($0)" } ?? "") + "｜接力：\(relay)｜Connector：\(connectors)"
         let report = SwitchReport(startedAt: Log.stamp(t0), trigger: options.trigger, from: fromName, to: team.name, toOrg: team.orgUuid,
                                   desktop: desktop, desktopOk: desktopOk, chrome: chrome, chromeOk: chromeOk, chromeHeldOn: chromeHeldOn,
                                   affected: affected.map { "\($0.id) (\($0.reason))" }, limitBlocked: limited,
-                                  relay: relay, relayPlan: planPath, connectors: connectors, sessionSync: sessionSync, seconds: secs, summary: summary)
+                                  relay: relay, relayPlan: planPath, connectors: connectors, sessionSync: sessionSync, seconds: secs, summary: summary,
+                                  reset: reset)
         writeJSON(report, to: reportFile)
         Log.info("完成（\(secs / 60)m\(secs % 60)s）：\(summary)")
         return report

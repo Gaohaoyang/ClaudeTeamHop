@@ -91,6 +91,8 @@ struct Snapshot {
     /// Pages the active sessions work on, and how many of them each org already holds.
     var pagesInUse = 0
     var pagesHere: [String: Int] = [:]
+    /// With no team to switch to as it is: the one to switch to and use its free reset there.
+    var resetFallback: ResetFallback? = nil
 
     var currentUsage: OrgUsage? { usages.first { $0.orgUuid == current } }
 
@@ -119,10 +121,13 @@ struct Snapshot {
         let policy = cfg.policy
         let cu = usages.first { $0.orgUuid == current }
         let pages = Artifacts.coverage(orgs: ids)
+        let next = policy.best(usages, current: current, missing: missing, pagesHere: pages.have)
         return Snapshot(at: Date(), current: current, usages: usages, missing: missing, reconnect: reconnect, blocked: blocked,
-                        next: policy.best(usages, current: current, missing: missing, pagesHere: pages.have),
+                        next: next,
                         leaveReason: cu.flatMap { policy.leaveReason($0) },
-                        pagesInUse: pages.total, pagesHere: pages.have)
+                        pagesInUse: pages.total, pagesHere: pages.have,
+                        resetFallback: next == nil && (cfg.useFreeReset ?? true)
+                            ? policy.resetFallback(usages, current: current, missing: missing) : nil)
     }
 
     /// "Google Drive（team 未开放）、Hex": marks the ones the user cannot connect themselves.
@@ -131,9 +136,12 @@ struct Snapshot {
     }
 
     /// What the current team's turn at the switch threshold would be: its free reset, or a switch.
-    static func atThreshold(_ u: OrgUsage, next: OrgUsage?, _ cfg: Config) -> String {
+    static func atThreshold(_ u: OrgUsage, next: OrgUsage?, fallback: ResetFallback? = nil, _ cfg: Config) -> String {
         let leave = next.map { "切到 \($0.name)" } ?? "没有符合条件的 team 可以切"
         switch cfg.policy.resetVerdict(u) {
+        case .skip(let why) where next == nil && (cfg.useFreeReset ?? true):
+            guard let fb = fallback else { return leave + "（不用免费重置：\(why)）" }
+            return "\(fallbackText(fb))；\(u.name) 自己不用免费重置：\(why)"
         case .use(_, let five, let weekly):
             let after = "预计重置后 5 小时 \(Int(five.rounded()))%、周 \(Int(weekly.rounded()))%"
             return cfg.useFreeReset ?? true ? "先用 \(u.name) 的免费重置（\(after)），不切 team"
@@ -141,6 +149,17 @@ struct Snapshot {
         case .skip(let why):
             return cfg.useFreeReset ?? true ? leave + "（不用免费重置：\(why)）" : leave
         }
+    }
+
+    /// "Team B，切过去后马上用掉它的免费重置（…）": what a switch to the fallback does.
+    static func fallbackText(_ fb: ResetFallback) -> String {
+        "切到 \(fb.name)，切过去后马上用掉它的免费重置（预计重置后 5 小时 \(Int(fb.fiveHourAfter.rounded()))%、周 \(Int(fb.weeklyAfter.rounded()))%）"
+    }
+
+    /// The next pick, or the fallback when there is none.
+    var nextText: String {
+        if let next { return next.name }
+        return resetFallback.map { "没有直接能切的 team；备选：" + Snapshot.fallbackText($0) } ?? "没有符合条件的 team"
     }
 
     /// "页面 3/5": of the 5 pages in use, 3 already have a copy in this org.
@@ -151,14 +170,15 @@ struct Snapshot {
     func describe(_ cfg: Config) -> String {
         var lines: [String] = []
         for u in usages {
-            var l = (u.orgUuid == current ? "▶ " : u.orgUuid == next?.orgUuid ? "→ " : "  ") + u.name + "：" + u.line
+            let pick = u.orgUuid == (next?.orgUuid ?? resetFallback?.orgUuid)
+            var l = (u.orgUuid == current ? "▶ " : pick ? "→ " : "  ") + u.name + "：" + u.line
             if let p = pagesLabel(u.orgUuid) { l += "｜" + p }
             if let m = missing[u.orgUuid], !m.isEmpty { l += "｜缺 " + Snapshot.label(m, blocked: blocked[u.orgUuid]) }
             lines.append(l)
         }
-        lines.append("下一个：" + (next?.name ?? "没有符合条件的 team"))
+        lines.append("下一个：" + nextText)
         if let r = leaveReason { lines.append("当前 team 该切了：\(r)") }
-        if let u = currentUsage, u.error == nil { lines.append("到阈值时：" + Snapshot.atThreshold(u, next: next, cfg)) }
+        if let u = currentUsage, u.error == nil { lines.append("到阈值时：" + Snapshot.atThreshold(u, next: next, fallback: resetFallback, cfg)) }
         lines.append("规则：" + cfg.policy.summary)
         lines.append("等待：" + cfg.policy.waitSummary)
         return lines.joined(separator: "\n")

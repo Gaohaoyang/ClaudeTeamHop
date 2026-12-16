@@ -25,6 +25,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var quiet: Set<String> = []
         /// Set when what is due is a free limit reset of the current team (`team`), not a switch.
         var reset: ResetGrant?
+        /// A switch to the fallback team, whose free reset is used as soon as Desktop is on it.
+        var resetThere = false
     }
     private var pending: Pending?
     private var checking = false
@@ -194,6 +196,21 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         guard let next = snap.next, let team = cfg.team(uuid: next.orgUuid) else {
+            // No team can be switched to as it is: one at its limit that still holds a free reset
+            // can, once that reset is used there (the user chose this fallback on 12-16).
+            if let fb = snap.resetFallback, let team = cfg.team(uuid: fb.orgUuid), !(resetHold[fb.orgUuid].map { Date() < $0 } ?? false) {
+                var p = Pending(team: team, fireAt: Date().addingTimeInterval(Self.grace), reason: reason, from: snap.current, usage: snap.currentUsage)
+                p.resetThere = true
+                pending = p
+                let wait = cfg.policy.idleWaitMax > 0 ? "；有会话在跑就等它这一轮跑完（最多 \(mmss(cfg.policy.idleWaitMax))）" : ""
+                let plan = "别的 team 都不够用，\(Int(Self.grace)) 秒后" + Snapshot.fallbackText(fb)
+                Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，\(plan)\(wait)\(noReset)")
+                notify("ClaudeTeamHop · 即将切换并用免费重置",
+                       "\(cfg.name(of: snap.current)) \(reason)，\(plan)\(wait)。Desktop 里没发出的草稿会被删掉，要取消，点菜单栏的 ClaudeTeamHop。")
+                armPending(after: Self.grace)
+                updateTitle()
+                return
+            }
             if lastNoTargetNotice.map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
                 Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切\(noReset)" + (hint.isEmpty ? "" : "；\(hint)"))
                 notify("ClaudeTeamHop", "\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切" + (hint.isEmpty ? "" : "。\(hint)"))
@@ -260,7 +277,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         Log.info("不等这些会话，它们\(now.asking.count == 1 ? "" : "都")停在等你确认或回答上：" + now.asking.map { "「\($0.title)」\($0.askText)" }.joined(separator: "、"))
                     }
                     self.doSwitch(p.team, label: "自动切换（\(p.reason)）",
-                                  trigger: "自动：\(p.reason)，到了切换阈值" + (note.map { "；\($0)" } ?? ""))
+                                  trigger: "自动：\(p.reason)，到了切换阈值" + (p.resetThere ? "；没有直接能切的 team，切过去后用它的免费重置" : "")
+                                      + (note.map { "；\($0)" } ?? ""),
+                                  resetThere: p.resetThere)
                 case .wait:
                     let names = waitFor.map { "「\($0.title)」" }.joined()
                     if p.waitingSince == nil {
@@ -348,10 +367,10 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pendingTimer?.invalidate()
         pending = nil
         let waited = p.waitingSince.map { "；等了 \(mmss(Date().timeIntervalSince($0)))，在菜单里点了现在就切" } ?? ""
-        doSwitch(p.team, label: "自动切换（\(p.reason)）", trigger: "自动：\(p.reason)，到了切换阈值\(waited)")
+        doSwitch(p.team, label: "自动切换（\(p.reason)）", trigger: "自动：\(p.reason)，到了切换阈值\(waited)", resetThere: p.resetThere)
     }
 
-    private func doSwitch(_ team: Team, label: String, trigger: String) {
+    private func doSwitch(_ team: Team, label: String, trigger: String, resetThere: Bool = false) {
         if Reset.rehearsal {
             lastStatus = "演练，没有真的切 team：本来会切到 \(team.name)（\(trigger)）"
             Log.info(lastStatus)
@@ -360,6 +379,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cfg = Config.load()
         var options = SwitchOptions()
         options.trigger = trigger
+        options.resetThere = resetThere
         background(label) {
             let r = Switcher.run(to: team, cfg: cfg, options: options)
             let quiet = Switcher.autoCooldown(desktopOk: r.desktopOk)
@@ -404,7 +424,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(.separator())
         } else if let p = pending {
             let left = max(0, Int(p.fireAt.timeIntervalSinceNow))
-            let what = p.reset != nil ? "用掉 \(p.team.name) 的一次免费重置，不切 team" : "自动切到 \(p.team.name)"
+            let what = p.reset != nil ? "用掉 \(p.team.name) 的一次免费重置，不切 team"
+                : p.resetThere ? "自动切到 \(p.team.name) 并用掉它的免费重置" : "自动切到 \(p.team.name)"
             let mi = NSMenuItem(title: "⏳ \(left) 秒后\(what)（\(p.reason)）— 点此取消", action: #selector(cancelPending), keyEquivalent: "")
             mi.target = self
             menu.addItem(mi)
@@ -412,9 +433,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         info(menu, busy ? (resetting ? "正在用免费重置，请稍候…" : "正在切换，请稍候…") : "当前：\(cfg.name(of: current))" + (snap?.currentUsage.map { "　" + $0.line } ?? ""))
         if let snap {
-            info(menu, "下一个：" + (snap.next.map { "\($0.name)（\($0.line)）" } ?? "没有符合条件的 team"))
+            info(menu, "下一个：" + (snap.next.map { "\($0.name)（\($0.line)）" } ?? snap.nextText))
             if let r = snap.leaveReason { info(menu, "当前 team 已到阈值：\(r)") }
-            if let u = snap.currentUsage, u.error == nil { info(menu, "到阈值时：" + Snapshot.atThreshold(u, next: snap.next, cfg)) }
+            if let u = snap.currentUsage, u.error == nil { info(menu, "到阈值时：" + Snapshot.atThreshold(u, next: snap.next, fallback: snap.resetFallback, cfg)) }
             info(menu, "用量更新于 \(Log.stamp(snap.at).suffix(8))")
         } else {
             info(menu, refreshing ? "正在读取用量…" : "还没有用量数据")
@@ -431,7 +452,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let id = team.orgUuid, let u = usages[id] { title += "　" + u.line }
             if let id = team.orgUuid, let p = snap?.pagesLabel(id) { title += "｜" + p }
             if let id = team.orgUuid, let m = snap?.missing[id], !m.isEmpty { title += "｜缺 " + Snapshot.label(m, blocked: snap?.blocked[id]) }
-            if let id = team.orgUuid, id == snap?.next?.orgUuid { title = "→ " + title }
+            if let id = team.orgUuid, id == (snap?.next?.orgUuid ?? snap?.resetFallback?.orgUuid) { title = "→ " + title }
             let mi = NSMenuItem(title: title, action: #selector(switchClicked(_:)), keyEquivalent: "")
             mi.target = self
             mi.representedObject = team.name

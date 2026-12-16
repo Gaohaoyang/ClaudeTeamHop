@@ -64,6 +64,10 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   team's usage afterwards; when it did not (no button, Settings closed twice, nothing changed),
   the team is switched as before. `reset-check` opens the same page and says whether the button
   is there, pressing nothing.
+- When no team can be switched to as it is, a team at its limit that still holds a usable free
+  reset is the fallback: the app switches there (same notice and wait) and uses that team's
+  reset as soon as Desktop is on it, before the relay wakes the interrupted sessions. `usage`
+  and the menu show it as "备选" with the usage the reset should leave.
   With `useFreeReset: false` in the config the app leaves resets alone and the switch notice
   only says that one is there: use it by hand while the switch is announced or waiting, and the
   switch calls itself off once the usage has dropped.
