@@ -71,8 +71,31 @@ enum OrgMenu {
         menuItems(roots).first { (AX.attr($0, "AXHasPopup") as? Bool) == true || (AX.attr($0, "AXHasPopup") as? Int) == 1 }
     }
 
-    static func closeMenus(_ pid: pid_t) {
-        AX.key(pid, AX.escape); usleep(150_000); AX.key(pid, AX.escape)
+    /// Closes the open team menu with Escape, one level per press, and presses nothing when no
+    /// menu is showing: an Escape then goes to the session in front and stops its running turn.
+    /// `shown` counts the menu entries on screen, `settle` waits for a press to take effect.
+    /// Returns how many times it pressed.
+    @discardableResult
+    static func closeMenus(shown: () -> Int, press: () -> Void, settle: (Int) -> Void, limit: Int = 2) -> Int {
+        var presses = 0
+        while presses < limit {
+            let before = shown()
+            guard before > 0 else { break }
+            press()
+            presses += 1
+            settle(before)
+        }
+        return presses
+    }
+
+    static func closeMenus(_ pid: pid_t, roots: () -> [AXUIElement]) {
+        closeMenus(shown: { menuItems(roots()).count },
+                   press: { AX.key(pid, AX.escape) },
+                   settle: { before in
+                       // A closing menu stays in the tree until its animation ends.
+                       _ = waitFor(1, every: 0.1) { menuItems(roots()).count != before ? true : nil }
+                       usleep(100_000)
+                   })
     }
 
     static func findButton(names: [String], roots: () -> [AXUIElement], wait: TimeInterval) -> AXUIElement? {
@@ -90,14 +113,14 @@ enum OrgMenu {
         guard openMenu(names: names, roots: roots) else { Log.info("discover: 菜单没弹出来"); _ = button; return nil }
         guard let trigger = waitFor(4, { submenuTrigger(roots()) }) else {
             Log.info("discover: 没有带子菜单的项；看到 \(menuItems(roots()).map { AX.label($0) + "/" + String(describing: AX.attr($0, "AXHasPopup")) })")
-            closeMenus(pid); return nil
+            closeMenus(pid, roots: roots); return nil
         }
         _ = AX.press(trigger)
         let found = waitFor(4) { () -> [String]? in
             let n = menuItems(roots()).compactMap { orgName(AX.label($0)) }
             return n.isEmpty ? nil : n
         }
-        closeMenus(pid)
+        closeMenus(pid, roots: roots)
         return found
     }
 
@@ -151,7 +174,7 @@ enum OrgMenu {
             }
             if found != nil { break }
             let seen = menuItems(roots()).map(AX.label)
-            closeMenus(pid)
+            closeMenus(pid, roots: roots)
             guard retryAfterMiss(seen: seen, attempt: attempt) else { return .failed(missText(target, seen: seen)) }
             Log.info("team 菜单打开后又关掉了（可能被一次点击或按键关掉），再开一次")
             attempt += 1
