@@ -19,7 +19,8 @@ sessions, watch every team's usage and move to the best one automatically.
   claudeteamhop force-chrome <team>   fallback: restart Chrome with the extension set to <team>
   claudeteamhop relay-test <session> [--dry-run]  send a session a harmless test message (--dry-run: print the real one)
   claudeteamhop artifacts [--all]     published pages and the team each copy lives in
-  claudeteamhop relay-missed [--dry-run]  resend "continue" to sessions the last switch cut off that are still stopped
+  claudeteamhop relay-missed [--dry-run] [<session id>…]  resend "continue" to sessions the last switch cut off
+                                that are still stopped, and to any session named here (local_… id)
   claudeteamhop running               sessions mid-turn right now (an automatic switch waits for these)
   claudeteamhop reset-check           open Desktop's Usage page and say whether its reset button is there (presses nothing)
   claudeteamhop affected [since]      sessions a switch hurt since "yyyy-MM-dd HH:mm:ss"
@@ -227,7 +228,9 @@ case "relay-missed":
     // stopped (one that has moved on since no longer shows an open turn from before the change).
     guard let last = DesktopLog.lastOrgChange() else { print("Desktop 的日志里没有切换记录"); exit(1) }
     let to = cfg.team(uuid: last.to) ?? Team(name: cfg.name(of: last.to), orgUuid: last.to)
-    let hurt = Switcher.affected(since: last.at, cutAt: last.at, from: last.from, to: last.to, logBytes: 30_000_000)
+    let hurt = Relay.adding(Array(args.dropFirst()),
+                            to: Switcher.affected(since: last.at, cutAt: last.at, from: last.from, to: last.to, logBytes: 30_000_000),
+                            running: Set(Sessions.runningNow().working.map(\.id)))
     let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
     let plan = Relay.makePlan(to: to, affected: hurt, limited: [], fromName: cfg.name(of: last.from),
                               relayID: f.string(from: last.at) + "-补发", cutAt: last.at)

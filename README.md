@@ -140,6 +140,8 @@ break it, and you should check that this kind of automation fits the terms of yo
 to sessions the last switch cut off that are still stopped (`--dry-run` only lists them).
 `running` lists the sessions that are mid-turn right now, the ones an automatic switch waits
 for, and separately the ones that only wait for your approval or answer.
+A session the switch log missed can be named: `relay-missed local_…` (one that is mid-turn
+again is left out).
 
 `swift test` runs the unit tests.
 

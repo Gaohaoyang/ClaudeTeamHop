@@ -120,6 +120,18 @@ enum Relay {
     }
 
     /// `cutAt` is when the org change landed; sessions it cut off get their lost queue back.
+    /// The sessions a resend goes to: the ones the switch log found, plus any named by hand
+    /// (`local_…` ids; a session the log missed), each once. A named session that is mid-turn
+    /// again (`running`) is left out: it has been continued already.
+    static func adding(_ named: [String], to found: [(id: String, reason: String)],
+                       running: Set<String> = []) -> [(id: String, reason: String)] {
+        var all = found
+        for id in named where id.hasPrefix("local_") && !running.contains(id) && !all.contains(where: { $0.id == id }) {
+            all.append((id: id, reason: "turn"))
+        }
+        return all
+    }
+
     static func makePlan(to: Team, affected: [(id: String, reason: String)], limited: [String], fromName: String,
                          relayID: String, cutAt: Date? = nil) -> Plan {
         var items: [Item] = []
