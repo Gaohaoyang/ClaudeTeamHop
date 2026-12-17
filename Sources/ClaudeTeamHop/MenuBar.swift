@@ -523,6 +523,17 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if !r.desktopOk { Log.info("这次没切成，\(mmss(quiet)) 后如果还在阈值上会再自动试一次") }
             DispatchQueue.main.async { self.noAutoSwitchBefore = Date().addingTimeInterval(quiet) }
             if r.desktopOk && !r.chromeOk, let uuid = r.toOrg, r.chrome.contains("没跟上") || r.chrome.contains("没切成") {
+                // Before restarting Chrome, the menu once more: what failed in it is often over
+                // by now (12-17 14:19: the list of teams did not open; the same step worked later),
+                // and a restart can fail too (a dialog keeps Chrome from quitting).
+                if Chrome.extensionState(cfg)?.followEnabled == true {
+                    let again = Chrome.switchClaudeAi(to: team, cfg: cfg)
+                    Log.info("扩展没跟上，在 Chrome 的 claude.ai 菜单里再试一次：\(again.text)")
+                    if !again.isFailure, Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 40) {
+                        Log.info("Chrome：扩展已跟到 \(team.name)（菜单第二次切换，未重启 Chrome）")
+                        return Words(r.summary + "｜Chrome 菜单再试一次后扩展已切好", "Switched to \(team.name) (Chrome followed on a second try)")
+                    }
+                }
                 Log.info("扩展没跟上，重启 Chrome 强制切换")
                 let ok = Chrome.forceOrg(uuid, cfg: cfg) && Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 60)
                 return Words(r.summary + (ok ? "｜重启 Chrome 后扩展已切好" : "｜重启 Chrome 后扩展仍未切好"),

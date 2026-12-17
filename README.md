@@ -82,8 +82,11 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   weekly limit, after a 60-second notice that can be cancelled from the panel. A model's own
   weekly limit counts as a weekly limit: a team whose Fable week is used up is left even when
   its whole week is far from full, and a team is switched to only when both weeks have room.
-  When Desktop's team menu closes before the target could be pressed (a click anywhere closes
-  it), the menu is opened once more; a switch that still fails is tried again 2 minutes later.
+  When the team menu (in Desktop or in Chrome) closes before the target could be pressed (a
+  click anywhere closes it), or opens without its list of teams, it is opened again, three
+  times in all; only a list of teams without the target counts as the team not being there. A
+  switch that still fails is tried again 2 minutes later. When Chrome alone did not follow, the
+  claude.ai menu is tried once more at the end of the switch, before Chrome is restarted.
   Another menu that happens to be open inside Desktop (a page in the browser pane with a menu of
   its own, a session's menu) is not taken for the team menu and is left alone. The team menu is
   closed with its own button, never with a key press, which could land in the session in front.

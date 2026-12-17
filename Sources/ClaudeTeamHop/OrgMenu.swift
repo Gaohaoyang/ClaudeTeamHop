@@ -207,14 +207,23 @@ enum OrgMenu {
 
     static let confirmLabels: Set<String> = ["Switch organization", "Switch organisation", "切换组织"]
 
-    /// After the target was not found in the open menu: whether to open the menu once more.
-    /// A menu that shows nothing at all was closed under us (a click or a key anywhere closes
-    /// it); one that shows other teams really lacks the target.
-    static func retryAfterMiss(seen: [String], attempt: Int) -> Bool { seen.isEmpty && attempt < 2 }
+    /// After the target was not found in the open menu: whether to open the menu once more
+    /// (three opens in all). Only a menu that lists teams (entries "<team> <plan>") says the
+    /// target is not there. One that lists none was closed under us (a click or a key anywhere
+    /// closes it), or showed only its first level: on 12-17 at 14:19 the list of teams in Chrome
+    /// did not open (only "<team in use> / Settings / Profile / …"), the switch gave up, and the
+    /// same step worked at once an hour later.
+    static func retryAfterMiss(seen: [String], attempt: Int) -> Bool {
+        attempt < 3 && !listsTeams(seen)
+    }
+
+    static func listsTeams(_ seen: [String]) -> Bool { seen.contains { orgName($0) != nil } }
 
     static func missText(_ target: String, seen: [String]) -> String {
-        seen.isEmpty ? "team 菜单打开后又关掉了（可能被一次点击或按键关掉），没点到「\(target)」"
-                     : "菜单里没有「\(target)」，只看到：\(seen.joined(separator: " / "))"
+        if seen.isEmpty { return "team 菜单打开后又关掉了（可能被一次点击或按键关掉），没点到「\(target)」" }
+        let shown = seen.map(clean).joined(separator: " / ")
+        return listsTeams(seen) ? "菜单里没有「\(target)」，只看到：\(shown)"
+                                : "team 列表没展开（菜单里只有：\(shown)），没点到「\(target)」"
     }
 
     static func switchTo(_ target: String, names: [String], app: AXUIElement, pid: pid_t,
@@ -239,9 +248,10 @@ enum OrgMenu {
             let seen = teamMenuOpen(names: names, roots: roots()) ? mine().map(AX.label) : []
             closeMenu(names: names, roots: roots)
             guard retryAfterMiss(seen: seen, attempt: attempt) else { return .failed(missText(target, seen: seen)) }
-            Log.info("team 菜单打开后又关掉了（可能被一次点击或按键关掉），再开一次")
+            Log.info(seen.isEmpty ? "team 菜单打开后又关掉了（可能被一次点击或按键关掉），再开一次"
+                                  : "team 列表没展开（菜单里只有：\(seen.map(clean).joined(separator: " / "))），再开一次")
             attempt += 1
-            Thread.sleep(forTimeInterval: 0.8)
+            Thread.sleep(forTimeInterval: 1.5)
         }
         guard let hit = found, AX.press(hit) else { return .failed("按不下菜单项 \(target)") }
         // Desktop asks first when leaving an org with open terminals or running sessions
