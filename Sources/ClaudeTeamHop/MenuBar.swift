@@ -465,6 +465,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if popover.isShown { closePanel(); return }
         guard let button = item.button else { return }
         updatePanel()
+        // The panel hangs from the menu bar: as tall as the screen below it at most (the
+        // popover's arrow and a margin taken off), and it scrolls past that.
+        panel.maxHeight = (button.window?.screen ?? NSScreen.main).map { $0.visibleFrame.height - 28 }
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         PaperView.back(popover)

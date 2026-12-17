@@ -13,7 +13,7 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - Clicking it opens a panel: what happens next and when, a timetable of the next 24 hours at
   the current pace (one line per change with its time: a free reset that keeps the team, a
   switch and the team it goes to, or a stretch with no team to switch to and when it ends; the
-  first three changes are listed and the rest counted), and every team with its role (当前 current, 下一个 next,
+  first seven changes are listed and the rest counted), and every team with its role (当前 current, 下一个 next,
   可用 can be switched to, 等恢复 waiting for a limit to reset), a bar for each of its limits
   (the 5-hour window, the week, and the week of a model that has its own, such as Fable) with
   the percent used and the time that limit resets (`14:05` today, `明天 02:10`, `周五 12:00`;
@@ -23,12 +23,21 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   own rules at the threshold, so the team marked 下一个 is the one it switches to, which can be
   a team that is still waiting now and is back by then. At the bottom are two switches
   (automatic switching, start at login), a button that refreshes the usage, and the tools used
-  now and then. Nothing is cut short: long names and lists wrap. Click a team to switch to it
+  now and then. Nothing is cut short: long names and lists wrap, and on a screen too short for
+  the whole panel it scrolls. Click a team to switch to it
   (after a confirmation). The pace is measured from the last hour of usage readings, or taken
   as the window's average until there are enough. The panel is ink on paper in light and dark
   mode; color is kept for how much of a limit is used (sage, ochre from 70%, clay from 90%).
 
   ![The panel, with made-up teams](docs/panel.png)
+- Fable has a week of its own, apart from the 5 hours and the whole week that every model
+  shares. When the timetable comes to a time with no team left for Fable, the panel says what
+  another model (Opus 5.5) would add: until when it lasts at the current pace, using Fable
+  first and the other model only while no team has Fable, and every stretch that needs the other
+  model with the teams it runs on (e.g. `Fable 用完时改用 Opus 5.5：能撑到 19:55，还有 19 小时` and
+  `要用 Opus 5.5 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`). The app does not change models, nor switch teams
+  for the other model: that is done by hand in Desktop and in the panel. Set `fallbackModel` in
+  the config to name another model.
 - Switches Claude Desktop through its own account menu (no restart), confirming Desktop's
   "Switch organization" prompt, then moves Claude in Chrome to the same team (it follows
   claude.ai in the same Chrome profile).

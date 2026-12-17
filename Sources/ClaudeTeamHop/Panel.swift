@@ -117,6 +117,13 @@ final class PanelModel: ObservableObject {
     @Published var planEnd = ""
     /// That last line says no team is left: it is drawn in the alert color.
     @Published var planEndAlert = false
+    /// Once no team is left for Fable: how long another model lasts ("Fable 用完后改用 Opus 5.5：
+    /// 还能用 6 小时 20 分，到 22:00"), on which teams, and why (the tooltip).
+    @Published var fallback = ""
+    /// The most the panel can be tall on the screen it opens on (nil: no limit, as in pictures).
+    @Published var maxHeight: CGFloat?
+    @Published var fallbackDetail = ""
+    @Published var fallbackHelp = ""
     @Published var busy = false
     @Published var autoOn = true
     @Published var loginOn = false
@@ -136,11 +143,31 @@ private struct Hairline: View {
     var body: some View { Rectangle().fill(Color(Palette.ink).opacity(0.09)).frame(height: 1) }
 }
 
+private struct PanelHeight: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    // Views that do not give a height give 0: the panel's own is the largest.
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
 struct PanelView: View {
     @ObservedObject var model: PanelModel
     static let width: CGFloat = 580
+    /// How tall everything is, as laid out in full.
+    @State private var height: CGFloat = 0
 
     var body: some View {
+        // Everything is shown in full; only on a screen too short for it does the panel scroll.
+        Group {
+            if let cap = model.maxHeight, height > cap {
+                ScrollView(.vertical) { content }.frame(width: Self.width, height: cap)
+            } else {
+                content
+            }
+        }
+        .onPreferenceChange(PanelHeight.self) { height = $0 }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
             if let b = model.banner { banner(b) }
@@ -175,6 +202,7 @@ struct PanelView: View {
         .frame(width: Self.width)
         .foregroundColor(Color(Palette.ink))
         .background(Color(Palette.paper))
+        .background(GeometryReader { Color.clear.preference(key: PanelHeight.self, value: $0.size.height) })
     }
 
     // MARK: header
@@ -265,6 +293,31 @@ struct PanelView: View {
                         .frame(minHeight: 20)
                     }
                 }
+            }
+            if !model.fallback.isEmpty {
+                // What is left with another model once no team is left for Fable.
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundColor(Color(Palette.slate))
+                        .frame(width: 9)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.fallback)
+                            .font(.system(size: 11, weight: .medium).monospacedDigit())
+                            .foregroundColor(Color(Palette.slate))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !model.fallbackDetail.isEmpty {
+                            Text(model.fallbackDetail)
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundColor(Color(Palette.mute))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+                .help(model.fallbackHelp)
             }
         }
     }

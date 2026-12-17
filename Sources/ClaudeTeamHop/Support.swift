@@ -75,6 +75,10 @@ struct Config: Codable {
     /// helps (by pressing Desktop's own reset button), and switch only without one (default
     /// true). When false, the switch notice only says that a reset is there to use by hand.
     var useFreeReset: Bool?
+    /// The model to go on with once a model with a week of its own (Fable) is used up on every
+    /// team; the panel says how long it lasts (default "Opus 5.5"). Only a name to show: the app
+    /// does not change models.
+    var fallbackModel: String?
 
     var policy: Policy {
         Policy(fiveHourSwitchAt: fiveHourSwitchAt ?? 90, weeklySwitchAt: weeklySwitchAt ?? 95,

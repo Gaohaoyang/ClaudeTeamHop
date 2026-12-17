@@ -30,7 +30,7 @@ struct PanelState {
 enum PanelFill {
     static let horizon: TimeInterval = 24 * 3600
     /// How many changes the timetable lists; the rest are counted in its last line.
-    static let maxSteps = 3
+    static let maxSteps = 7
 
     static func fill(_ m: PanelModel, _ s: PanelState, cfg: Config, now: Date = Date()) {
         let policy = cfg.policy
@@ -61,6 +61,25 @@ enum PanelFill {
         func time(_ d: Date) -> String { Race.time(d, now: now) }
         func away(_ d: Date) -> String { "\(Race.until(d.timeIntervalSince(now)))后" }
 
+        // Once no team is left for a model with a week of its own (Fable): another model, which
+        // only the shared limits hold, and how long it lasts at this pace.
+        let other = cfg.fallbackModel ?? "Opus 5.5"
+        var limited: [String] = []
+        for u in snap?.usages ?? [] where u.error == nil {
+            for m in u.models ?? [] where !limited.contains(m.name) { limited.append(m.name) }
+        }
+        let down: Downgrade? = {
+            guard auto, !limited.isEmpty, forecast?.runsOutAt != nil, let rate, let cur, let snap, let current = snap.current else { return nil }
+            return Race.downgrade(snap.usages, current: current, rate: rate, other: Race.sharedRate(rate, cur), policy: policy,
+                                  missing: snap.missing, pagesHere: snap.pagesHere, useFreeReset: cfg.useFreeReset ?? true,
+                                  now: now, horizon: horizon)
+        }()
+        // For the headline: "；改用 Opus 5.5 能撑到 19:55".
+        let downShort: String = {
+            guard let down, !down.stretches.isEmpty else { return "" }
+            return down.runsOutAt.map { "；改用 \(other) 能撑到 \(time($0))" } ?? "；改用 \(other) 24 小时内都够用"
+        }()
+
         // Headline: what happens next and when.
         var head = "正在读取用量…", sub = ""
         if s.busy {
@@ -90,7 +109,7 @@ enum PanelFill {
                 sub = e
             } else if let reason = snap.leaveReason {
                 head = auto ? "已到切换阈值，但没有可切换的 team" : "已到切换阈值"
-                sub = auto ? "\(reason)；\(snap.nextText)" : "\(reason)；自动切换已关"
+                sub = auto ? "\(reason)；\(snap.nextText)" + (snap.next == nil && snap.resetFallback == nil ? downShort : "") : "\(reason)；自动切换已关"
             } else if let first, let why = first.why {
                 let who = short(cur.orgUuid)
                 if !auto {
@@ -102,6 +121,7 @@ enum PanelFill {
                         head = "\(away(first.end))没有可切换的 team"
                         sub = "\(who) \(why) 时要等额度恢复，"
                             + (second.end < now.addingTimeInterval(horizon) ? "预计 \(time(second.end)) 有 team 可用" : "24 小时内都没有 team 可用")
+                            + downShort
                     case .reset:
                         head = "\(away(first.end))用免费重置"
                         sub = "\(who) \(why) 时先重置，不切 team"
@@ -199,6 +219,25 @@ enum PanelFill {
             planNote = "还没有足够的用量数据，过几分钟就能估出来"
         }
         m.steps = steps
+        if let down {
+            let fable = limited.joined(separator: "、")
+            func name(_ org: String) -> String { snap?.usages.first { $0.orgUuid == org }?.name ?? cfg.name(of: org) }
+            if down.stretches.isEmpty {
+                m.fallback = "\(time(down.runsOutAt ?? down.start)) 起改用 \(other) 也没有 team 可用：各 team 的 5 小时或整周额度也不够"
+                m.fallbackDetail = ""
+            } else {
+                m.fallback = "\(fable) 用完时改用 \(other)："
+                    + (down.runsOutAt.map { "能撑到 \(time($0))，还有 \(Race.until($0.timeIntervalSince(now)))" } ?? "24 小时内都够用")
+                m.fallbackDetail = "要用 \(other) 的时段："
+                    + down.stretches.map { "\(Race.span($0.start, $0.end, now: now)) " + $0.teams.map(name).joined(separator: "、") }.joined(separator: "；")
+            }
+            m.fallbackHelp = "\(fable) 的周限额只管 \(fable)；\(other) 只受 5 小时和整周额度限制。按现在的速度估算：5 小时额度每小时用得和现在一样多，"
+                + "整周额度按整周和 \(fable) 周的比例折算；有 team 能用 \(fable) 时先用 \(fable)。自动切换只看 \(fable)，不会替你换模型，也不会为 \(other) 切 team：到阈值时要自己在面板里点 team 切换。"
+        } else {
+            m.fallback = ""
+            m.fallbackDetail = ""
+            m.fallbackHelp = ""
+        }
         m.planNote = planNote
         m.planEnd = planEnd
         m.planEndAlert = planGap

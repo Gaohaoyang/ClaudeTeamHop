@@ -51,6 +51,9 @@ enum LegStart: Equatable {
     case stuck
     /// It was left waiting like that, and its own limit has reset.
     case resumed
+    /// No team can be used with the first model (Fable): it runs on another model, which only
+    /// the shared limits hold. Only in a forecast asked to go on with another model.
+    case other
 }
 
 /// One stretch of the forecast: a team in use from `start` to `end`.
@@ -67,7 +70,29 @@ struct Leg: Equatable {
 struct Forecast: Equatable {
     var legs: [Leg]
     /// When there is first no team to switch to (nil: not within the horizon). The forecast goes
-    /// on after it: the stretch is a leg that starts as `.stuck`.
+    /// on after it: the stretch is a leg that starts as `.stuck`. With another model to go on
+    /// with, when there is no team for that one either.
+    var runsOutAt: Date?
+    /// When there is first no team for the first model, and whether a model's own week (Fable's)
+    /// is part of why: some team is held by it then.
+    var firstOut: Date? = nil
+    var outByModel = false
+}
+
+/// Going on with another model while no team can be used with a model that has a week of its own
+/// (Fable): the 5 hours and the whole week are shared by every model, that week is not.
+struct Downgrade: Equatable {
+    struct Stretch: Equatable {
+        var start: Date
+        var end: Date
+        /// The teams it runs on, in the order they are used.
+        var teams: [String]
+    }
+    /// When there is first no team for the first model.
+    var start: Date
+    /// The stretches on the other model (none: no team has room for it).
+    var stretches: [Stretch]
+    /// When no team has room for the other model either (nil: not within the forecast).
     var runsOutAt: Date?
 }
 
@@ -235,8 +260,13 @@ enum Race {
     /// that can be done the team stays in use over the threshold until one of them can, or until
     /// its own limit resets. Windows reset at their reset times, and a 5-hour window that starts
     /// while a team runs resets 5 hours later. A team's free reset is counted on once.
+    ///
+    /// With `other`, the rate of another model: when no team can be used with the first one, the
+    /// team in use goes on with it while its shared limits have room, or the best team for them
+    /// takes over, until a team can be used with the first model again.
     static func forecast(_ usages: [OrgUsage], current: String, rate: (five: Double, week: Double), policy: Policy,
-                         missing: [String: [String]], pagesHere: [String: Int] = [:], useFreeReset: Bool = true, now: Date,
+                         missing: [String: [String]], pagesHere: [String: Int] = [:], useFreeReset: Bool = true,
+                         other: (five: Double, week: Double)? = nil, now: Date,
                          horizon: TimeInterval = 24 * 3600, step: TimeInterval = 60) -> Forecast {
         var teams = usages.filter { $0.error == nil }.map { u -> OrgUsage in
             var u = u
@@ -248,15 +278,16 @@ enum Race {
         let end = now.addingTimeInterval(horizon)
         var legs: [Leg] = []
         var start = now, t = now, how = LegStart.now
-        var runsOutAt: Date?
+        var runsOutAt: Date?, firstOut: Date?, outByModel = false
         while t < end {
             t = min(end, t.addingTimeInterval(step))
             for i in teams.indices { teams[i].roll(to: t) }
-            teams[at].use(rate, hours: step / 3600, at: t)
+            let onOther = how == .other
+            teams[at].use(onOther ? other ?? rate : rate, hours: step / 3600, at: t, models: !onOther)
             let u = teams[at]
             let why = leaves(u, policy: policy)
             let stuck = how == .stuck
-            if why == nil, !stuck { continue }
+            if why == nil, !stuck, !onOther { continue }
             // What the app does at the threshold, or as soon as it can after it.
             var next: (at: Int, how: LegStart)?
             if why == nil {
@@ -272,6 +303,28 @@ enum Race {
                 teams[i].takeReset(fb.grant, five: fb.fiveHourAfter, weekly: fb.weeklyAfter)
                 next = (i, .switchedAndReset)
             }
+            if next == nil, firstOut == nil {
+                firstOut = t
+                outByModel = teams.contains { ($0.modelPeak?.utilization ?? 0) >= policy.targetWeeklyMax }
+            }
+            // No team for the first model: the other model, on the team in use while its shared
+            // limits have room, else on the best team for them.
+            if next == nil, other != nil {
+                if leavesShared(u, policy: policy) == nil {
+                    if onOther { continue }
+                    next = (at, .other)
+                } else {
+                    let shared = teams.map { u -> OrgUsage in
+                        var u = u
+                        u.models = nil
+                        return u
+                    }
+                    if let pick = policy.best(shared, current: u.orgUuid, missing: missing, pagesHere: pagesHere),
+                       let i = teams.firstIndex(where: { $0.orgUuid == pick.orgUuid }) {
+                        next = (i, .other)
+                    }
+                }
+            }
             if next == nil, stuck { continue }
             legs.append(Leg(org: u.orgUuid, name: u.name, start: start, end: t, why: stuck ? nil : why, how: how))
             start = t
@@ -279,7 +332,40 @@ enum Race {
             (at, how) = next ?? (at, .stuck)
         }
         legs.append(Leg(org: teams[at].orgUuid, name: teams[at].name, start: start, end: end, how: how))
-        return Forecast(legs: legs, runsOutAt: runsOutAt)
+        return Forecast(legs: legs, runsOutAt: runsOutAt, firstOut: firstOut, outByModel: outByModel)
+    }
+
+    /// Fable first, another model while no team has it: the forecast with the other model, and
+    /// its stretches. Nil when there is no time without a team for the first model, and when no
+    /// model's own week is part of why (another model would change nothing).
+    static func downgrade(_ usages: [OrgUsage], current: String, rate: (five: Double, week: Double), other: (five: Double, week: Double),
+                          policy: Policy, missing: [String: [String]], pagesHere: [String: Int] = [:], useFreeReset: Bool = true,
+                          now: Date, horizon: TimeInterval = 24 * 3600) -> Downgrade? {
+        let f = forecast(usages, current: current, rate: rate, policy: policy, missing: missing, pagesHere: pagesHere,
+                         useFreeReset: useFreeReset, other: other, now: now, horizon: horizon)
+        guard let start = f.firstOut, f.outByModel else { return nil }
+        var stretches: [Downgrade.Stretch] = []
+        // A team switched to for the other model can still be used with the first one when its
+        // week is under the switch threshold (only switching there needed it under the target):
+        // that leg lasts a step, and the first model goes on there. It is not a stretch.
+        for leg in f.legs where leg.how == .other && leg.end.timeIntervalSince(leg.start) > 60 {
+            if let last = stretches.last, abs(last.end.timeIntervalSince(leg.start)) < 1 {
+                stretches[stretches.count - 1].end = leg.end
+                if !last.teams.contains(leg.org) { stretches[stretches.count - 1].teams.append(leg.org) }
+            } else {
+                stretches.append(Downgrade.Stretch(start: leg.start, end: leg.end, teams: [leg.org]))
+            }
+        }
+        // Nothing needs the other model, and nothing runs out.
+        if stretches.isEmpty, f.runsOutAt == nil { return nil }
+        return Downgrade(start: start, stretches: stretches, runsOutAt: f.runsOutAt)
+    }
+
+    /// The rate the shared limits fill at: the measured week rate is that of the fuller of the
+    /// whole week and a model's own week, and the two fill in proportion while that model is used.
+    static func sharedRate(_ rate: (five: Double, week: Double), _ u: OrgUsage) -> (five: Double, week: Double) {
+        guard u.weeklyPeak > 0 else { return rate }
+        return (rate.five, rate.week * (u.sevenDay?.utilization ?? 0) / u.weeklyPeak)
     }
 
     /// The limit at the switch threshold, as the forecast words it ("5 小时到 90%").
@@ -287,6 +373,13 @@ enum Race {
         if let w = u.fiveHour, w.utilization >= policy.fiveHourSwitchAt { return "5 小时到 \(Int(policy.fiveHourSwitchAt))%" }
         if let w = u.sevenDay, w.utilization >= policy.weeklySwitchAt { return "周到 \(Int(policy.weeklySwitchAt))%" }
         if let m = u.modelPeak, m.utilization >= policy.weeklySwitchAt { return "\(m.name) 周到 \(Int(policy.weeklySwitchAt))%" }
+        return nil
+    }
+
+    /// The same for a model that only the shared limits hold.
+    private static func leavesShared(_ u: OrgUsage, policy: Policy) -> String? {
+        if let w = u.fiveHour, w.utilization >= policy.fiveHourSwitchAt { return "5 小时到 \(Int(policy.fiveHourSwitchAt))%" }
+        if let w = u.sevenDay, w.utilization >= policy.weeklySwitchAt { return "周到 \(Int(policy.weeklySwitchAt))%" }
         return nil
     }
 }
@@ -306,15 +399,16 @@ private extension OrgUsage {
     }
 
     /// Being the team in use for `hours`. A model's own week is taken to fill as fast as the
-    /// whole week: the measured rate is that of the fuller of the two.
-    mutating func use(_ rate: (five: Double, week: Double), hours: Double, at t: Date) {
+    /// whole week: the measured rate is that of the fuller of the two. On another model
+    /// (`models` false) the model weeks are left alone.
+    mutating func use(_ rate: (five: Double, week: Double), hours: Double, at t: Date, models counts: Bool = true) {
         if fiveHour?.resetsAt == nil, rate.five > 0 { fiveHour?.resetsAt = t.addingTimeInterval(5 * 3600) }
         // A limit that is used up stops there: nothing more can be used of it.
         let five = min(100, (fiveHour?.utilization ?? 0) + rate.five * hours)
         let week = min(100, (sevenDay?.utilization ?? 0) + rate.week * hours)
         fiveHour?.utilization = five
         sevenDay?.utilization = week
-        guard var m = models else { return }
+        guard counts, var m = models else { return }
         for i in m.indices { m[i].utilization = min(100, m[i].utilization + rate.week * hours) }
         models = m
     }

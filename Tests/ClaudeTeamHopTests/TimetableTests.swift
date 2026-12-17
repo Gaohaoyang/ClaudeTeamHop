@@ -69,25 +69,30 @@ final class TimetableTests: XCTestCase {
         XCTAssertEqual(m.steps[1].text, "切到 Team b，并用它的免费重置")
     }
 
-    func testTheTimetableShowsThreeChangesAndCountsTheRest() {
-        let teams = [team("cur", five: 60)] + (1...8).map { team("t\($0)", five: 0, week: Double($0) * 5) }
+    /// Up to seven changes are listed (it used to be three); the rest are counted.
+    func testTheTimetableShowsSevenChangesAndCountsTheRest() {
+        // Their 5 hours do not come back within the day, so each is used once.
+        let later = now.addingTimeInterval(30 * hour)
+        let teams = [team("cur", five: 60, week: 60)] + (1...10).map { team("t\($0)", five: 0, week: Double($0) * 5, fiveReset: later) }
         let m = filled(state(teams, rate: 90))
-        XCTAssertEqual(m.steps.count, 4)
-        XCTAssertEqual(m.steps.last?.text, "切到 Team t3")
+        XCTAssertEqual(m.steps.count, 8)
+        XCTAssertEqual(m.steps.dropFirst().map(\.text), (1...7).map { "切到 Team t\($0)" })
         XCTAssertTrue(m.planEnd.hasPrefix("之后还会再切换 "), m.planEnd)
     }
 
     /// A stretch with no team to switch to beyond the listed changes is said in the last line,
     /// with its start and end, and marked: it is the one thing the user may have to act on.
     func testAGapAfterTheListedChangesIsMarked() {
-        let teams = [team("cur", five: 60)] + (1...4).map { team("t\($0)", five: 0, week: Double($0) * 5) }
+        // Each team's 5 hours last an hour at this pace and do not come back within the day;
+        // "cur" is back at 12:00.
+        let later = now.addingTimeInterval(30 * hour)
+        let teams = [team("cur", five: 60, week: 60, fiveReset: now.addingTimeInterval(12 * hour))]
+            + (1...9).map { team("t\($0)", five: 0, week: Double($0) * 5, fiveReset: later) }
         let m = filled(state(teams, rate: 90))
-        // t4 is full 4 h 20 min from now; "cur" started its 5 hours with the forecast's first
-        // minute and is the first one back.
-        let from = Race.time(now.addingTimeInterval(4 * hour + 20 * 60), now: now)
-        let to = Race.time(now.addingTimeInterval(5 * hour + 60), now: now)
-        XCTAssertTrue(m.planEnd.hasPrefix("之后还会再切换 "), m.planEnd)
-        XCTAssertTrue(m.planEnd.hasSuffix("；\(from)–\(to) 没有可切换的 team"), m.planEnd)
+        let from = Race.time(now.addingTimeInterval(9 * hour + 20 * 60), now: now)
+        let to = Race.time(now.addingTimeInterval(12 * hour), now: now)
+        XCTAssertEqual(m.steps.count, 8)
+        XCTAssertEqual(m.planEnd, "之后还会再切换 3 次；\(from)–\(to) 没有可切换的 team")
         XCTAssertTrue(m.planEndAlert)
         let fine = filled(state([team("cur", five: 60), team("b", five: 0)], rate: 12))
         XCTAssertFalse(fine.planEndAlert)

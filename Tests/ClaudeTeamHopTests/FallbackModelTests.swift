@@ -1,0 +1,190 @@
+import XCTest
+@testable import ClaudeTeamHop
+
+private let now = Date(timeIntervalSince1970: 1_800_000_000)
+private let hour: TimeInterval = 3600
+private let minute: TimeInterval = 60
+
+private func team(_ org: String, five: Double, week: Double = 0, fable: Double? = 0, fiveReset: Date? = nil) -> OrgUsage {
+    OrgUsage(orgUuid: org, name: "Team \(org)", fiveHour: UsageWindow(utilization: five, resetsAt: fiveReset),
+             sevenDay: UsageWindow(utilization: week, resetsAt: nil), error: nil, fetchedAt: now,
+             models: fable.map { [ModelLimit(name: "Fable", utilization: $0, resetsAt: nil)] })
+}
+
+/// The first team is the one in use, burning `rate` points of its 5 hours an hour.
+private func filled(_ usages: [OrgUsage], rate: Double = 30, cfg: Config = .defaults) -> PanelModel {
+    let cur = usages[0]
+    var snap = Snapshot(at: now, current: cur.orgUuid, usages: usages, missing: [:], reconnect: [:], blocked: [:], next: nil, leaveReason: nil)
+    snap.next = cfg.policy.best(usages, current: cur.orgUuid, missing: [:])
+    snap.leaveReason = cfg.policy.leaveReason(cur)
+    var st = PanelState()
+    st.snap = snap
+    let five = cur.fiveHour?.utilization ?? 0
+    st.samples = [-60.0, -30, 0].map {
+        UsageSample(at: now.addingTimeInterval($0 * 60), org: cur.orgUuid, five: five + rate * $0 / 60, week: cur.weeklyPeak)
+    }
+    let m = PanelModel()
+    PanelFill.fill(m, st, cfg: cfg, now: now)
+    return m
+}
+
+private func at(_ seconds: TimeInterval) -> String { Race.time(now.addingTimeInterval(seconds), now: now) }
+
+/// Fable is used first. A model's own week (Fable's) holds only that model: the 5 hours and the
+/// whole week are what every model shares. So while no team can be used with Fable, sessions can
+/// go on with another model (Opus 5.5) on the teams whose 5 hours and week have room, back to
+/// Fable as soon as a team has it again. The panel says until when that lasts at the current
+/// pace, and lists the stretches with the other model and their teams.
+final class FallbackModelTests: XCTestCase {
+    let policy = Policy(fiveHourSwitchAt: 90, weeklySwitchAt: 95, targetFiveHourMax: 70, targetWeeklyMax: 85)
+
+    private func downgrade(_ usages: [OrgUsage], horizon: TimeInterval = 24 * hour) -> Downgrade? {
+        Race.downgrade(usages, current: usages[0].orgUuid, rate: (five: 30, week: 0), other: (five: 30, week: 0), policy: policy,
+                       missing: [:], now: now, horizon: horizon)
+    }
+
+    // MARK: the forecast with the other model
+
+    /// With Fable gone everywhere, the other model goes on as long as some team's 5 hours and
+    /// week have room, switching between them at the usual thresholds.
+    func testTheOtherModelLastsUntilTheSharedLimitsRunOutToo() {
+        // Team cur reaches 90% of its 5 hours in 1 hour; team b has no Fable left but its 5 hours
+        // are empty: the other model runs there for 3 hours.
+        let d = downgrade([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)], horizon: 4.5 * hour)
+        XCTAssertEqual(d?.start.timeIntervalSince(now) ?? 0, hour, accuracy: 1)
+        XCTAssertEqual(d?.stretches.count, 1)
+        XCTAssertEqual(d?.stretches.first?.start.timeIntervalSince(now) ?? 0, hour, accuracy: 1)
+        XCTAssertEqual(d?.stretches.first?.end.timeIntervalSince(now) ?? 0, 4 * hour, accuracy: 1)
+        XCTAssertEqual(d?.stretches.first?.teams, ["b"])
+        XCTAssertEqual(d?.runsOutAt?.timeIntervalSince(now) ?? 0, 4 * hour, accuracy: 1)
+    }
+
+    /// Fable comes first: as soon as a team can be used with it again, the other model stops.
+    func testTheOtherModelIsUsedOnlyUntilFableIsBack() {
+        let d = downgrade([team("cur", five: 60, week: 10, fiveReset: now.addingTimeInterval(2 * hour)),
+                           team("b", five: 0, week: 20, fable: 100)], horizon: 3 * hour)
+        XCTAssertEqual(d?.stretches.count, 1)
+        XCTAssertEqual(d?.stretches.first?.end.timeIntervalSince(now) ?? 0, 2 * hour, accuracy: 1)
+        XCTAssertNil(d?.runsOutAt)
+    }
+
+    /// Every stretch without Fable in the day is one, not only the first.
+    func testEachStretchWithoutFableIsOne() {
+        let d = downgrade([team("cur", five: 60, week: 10, fiveReset: now.addingTimeInterval(2 * hour)),
+                           team("b", five: 0, week: 20, fable: 100)])
+        XCTAssertGreaterThanOrEqual(d?.stretches.count ?? 0, 2)
+        XCTAssertEqual(d?.stretches.dropFirst().first?.start.timeIntervalSince(now) ?? 0, 5 * hour, accuracy: 1)
+    }
+
+    func testTheOtherModelCanLastPastTheForecast() {
+        let d = downgrade([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)], horizon: 3 * hour)
+        XCTAssertEqual(d?.stretches.first?.end.timeIntervalSince(now) ?? 0, 3 * hour, accuracy: 1)
+        XCTAssertNil(d?.runsOutAt)
+    }
+
+    /// The team in use is kept while its own 5 hours and week have room.
+    func testTheTeamInUseIsKeptWhenOnlyFableIsOut() {
+        let d = downgrade([team("cur", five: 10, week: 10, fable: 96), team("b", five: 0, week: 30, fable: 100)])
+        XCTAssertEqual(d?.start.timeIntervalSince(now) ?? 0, minute, accuracy: 1)
+        XCTAssertEqual(d?.stretches.first?.teams, ["cur", "b"])
+    }
+
+    func testWhenNoTeamHasRoomForTheOtherModelItSaysSo() {
+        let d = downgrade([team("cur", five: 60, week: 10), team("b", five: 80, week: 20, fable: 100)])
+        XCTAssertEqual(d?.stretches, [])
+        XCTAssertEqual(d?.runsOutAt?.timeIntervalSince(now) ?? 0, hour, accuracy: 1)
+    }
+
+    /// A team whose Fable week is between the target (85%) and the switch threshold (95%) is not
+    /// one to switch to for Fable, but once there Fable goes on: the switch is not a stretch.
+    func testASwitchToATeamWhereFableStillRunsIsNotAStretch() {
+        XCTAssertNil(downgrade([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 90)], horizon: 3 * hour))
+    }
+
+    /// When teams run out because of their 5 hours alone, another model would change nothing.
+    func testWithoutFableBeingWhyThereIsNoDowngrade() {
+        XCTAssertNil(downgrade([team("cur", five: 60), team("b", five: 0)]))
+    }
+
+    /// The timetable is what the app does by itself: the other model stays out of it.
+    func testTheTimetableItselfIsUnchanged() {
+        let usages = [team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)]
+        let f = Race.forecast(usages, current: "cur", rate: (five: 30, week: 0), policy: policy, missing: [:], now: now, horizon: 3 * hour)
+        XCTAssertEqual(f.legs.map(\.how), [.now, .stuck])
+    }
+
+    /// The whole week fills slower than Fable's own week when they are in proportion: the rate
+    /// measured is that of the fuller one.
+    func testTheWeekRateOfTheOtherModelIsTheWholeWeeksShare() {
+        let r = Race.sharedRate((five: 30, week: 2), team("cur", five: 10, week: 30, fable: 60))
+        XCTAssertEqual(r.five, 30)
+        XCTAssertEqual(r.week, 1, accuracy: 0.0001)
+        XCTAssertEqual(Race.sharedRate((five: 30, week: 2), team("cur", five: 10, week: 0, fable: 0)).week, 2)
+    }
+
+    // MARK: the panel
+
+    func testThePanelSaysHowLongTheOtherModelLastsAndWhere() {
+        let m = filled([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)])
+        XCTAssertEqual(m.fallback, "Fable 用完时改用 Opus 5.5：能撑到 \(at(4 * hour))，还有 4 小时")
+        // The same comes again later in the day: every stretch is listed.
+        let first = Race.span(now.addingTimeInterval(hour), now.addingTimeInterval(4 * hour), now: now)
+        XCTAssertTrue(m.fallbackDetail.hasPrefix("要用 Opus 5.5 的时段：\(first) Team b；"), m.fallbackDetail)
+        XCTAssertEqual(m.fallbackHelp,
+                       "Fable 的周限额只管 Fable；Opus 5.5 只受 5 小时和整周额度限制。按现在的速度估算：5 小时额度每小时用得和现在一样多，整周额度按整周和 Fable 周的比例折算；有 team 能用 Fable 时先用 Fable。自动切换只看 Fable，不会替你换模型，也不会为 Opus 5.5 切 team：到阈值时要自己在面板里点 team 切换。")
+    }
+
+    /// The headline says it too when running out of Fable is the next thing coming.
+    func testTheHeadlineSaysHowLongTheOtherModelLasts() {
+        let m = filled([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)])
+        XCTAssertEqual(m.headline, "1 小时后没有可切换的 team")
+        XCTAssertTrue(m.subline.hasSuffix("；改用 Opus 5.5 能撑到 \(at(4 * hour))"), m.subline)
+    }
+
+    func testEveryStretchIsListed() {
+        let m = filled([team("cur", five: 60, week: 10, fiveReset: now.addingTimeInterval(2 * hour)), team("b", five: 0, week: 20, fable: 100)])
+        let first = Race.span(now.addingTimeInterval(hour), now.addingTimeInterval(2 * hour), now: now)
+        XCTAssertTrue(m.fallbackDetail.hasPrefix("要用 Opus 5.5 的时段：\(first) Team b；"), m.fallbackDetail)
+    }
+
+    /// Fable already out on every team: the team in use goes on with the other model.
+    func testWithFableAlreadyOutTheTeamInUseGoesOn() {
+        let m = filled([team("cur", five: 10, week: 10, fable: 96), team("b", five: 0, week: 30, fable: 100)])
+        XCTAssertEqual(m.headline, "已到切换阈值，但没有可切换的 team")
+        XCTAssertEqual(m.subline, "Fable 周用量 96%；没有符合条件的 team；改用 Opus 5.5 24 小时内都够用")
+        XCTAssertEqual(m.fallback, "Fable 用完时改用 Opus 5.5：24 小时内都够用")
+        XCTAssertEqual(m.fallbackDetail,
+                       "要用 Opus 5.5 的时段：\(Race.span(now.addingTimeInterval(minute), now.addingTimeInterval(24 * hour), now: now)) Team cur、Team b")
+    }
+
+    func testWhenTheOtherModelWouldNotHelpEitherTheLineSaysSo() {
+        let m = filled([team("cur", five: 60, week: 10), team("b", five: 80, week: 20, fable: 100)])
+        XCTAssertEqual(m.fallback, "\(at(hour)) 起改用 Opus 5.5 也没有 team 可用：各 team 的 5 小时或整周额度也不够")
+        XCTAssertEqual(m.fallbackDetail, "")
+        XCTAssertFalse(m.subline.contains("Opus"), m.subline)
+    }
+
+    func testWithATeamLeftToSwitchToThereIsNoLine() {
+        XCTAssertEqual(filled([team("cur", five: 60), team("b", five: 0)]).fallback, "")
+    }
+
+    /// Without any model that has a week of its own, the shared limits are all there is.
+    func testWithoutAModelLimitThereIsNoLine() {
+        let m = filled([team("cur", five: 60, fable: nil), team("b", five: 80, fable: nil)])
+        XCTAssertEqual(m.steps.first { $0.kind == .alert }?.text, "没有可切换的 team，要等额度恢复")
+        XCTAssertEqual(m.fallback, "")
+    }
+
+    func testWithAutomaticSwitchingOffThereIsNoLine() {
+        var cfg = Config.defaults
+        cfg.autoSwitch = false
+        XCTAssertEqual(filled([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)], cfg: cfg).fallback, "")
+    }
+
+    func testTheOtherModelCanBeSetInTheConfig() {
+        var cfg = Config.defaults
+        cfg.fallbackModel = "Opus 6"
+        let m = filled([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)], cfg: cfg)
+        XCTAssertTrue(m.fallback.hasPrefix("Fable 用完时改用 Opus 6："), m.fallback)
+    }
+}
