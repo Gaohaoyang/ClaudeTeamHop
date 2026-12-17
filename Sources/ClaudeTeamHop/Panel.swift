@@ -54,6 +54,13 @@ struct PanelRow: Identifiable, Equatable {
     var detail: String
 }
 
+/// One item of the last switch's report under the headline: "会话" and what it says there,
+/// one line per part.
+struct StatusItem: Equatable {
+    var label: String
+    var lines: [String]
+}
+
 /// One line of the timetable: what happens when.
 struct PlanStep: Identifiable, Equatable {
     enum Kind: Equatable {
@@ -110,6 +117,9 @@ final class PanelModel: ObservableObject {
     @Published var subline = ""
     @Published var banner: Banner?
     @Published var status = ""
+    /// `status` taken apart: its lines without a label ("已切到 Team b"), then its labelled items.
+    @Published var statusTitle: [String] = []
+    @Published var statusItems: [StatusItem] = []
     @Published var updated = ""
     /// The timetable: the team in use now, then each change that is coming, in order.
     @Published var steps: [PlanStep] = []
@@ -230,10 +240,7 @@ struct PanelView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !model.status.isEmpty {
-                    Text(model.status)
-                        .font(.system(size: 11))
-                        .foregroundColor(Color(Palette.mute))
-                        .fixedSize(horizontal: false, vertical: true)
+                    statusBlock.padding(.top, 3)
                 }
             }
             Spacer(minLength: 8)
@@ -243,6 +250,34 @@ struct PanelView: View {
                 .padding(.top, 7)
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The last switch's report as a list: what happened on top, then one row per part with its
+    /// label in a column of its own and each of its points on a line.
+    private var statusBlock: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(model.statusTitle.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(Array(model.statusItems.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(item.label)
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(Palette.mute))
+                        .frame(width: 60, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(item.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 11))
+                                .foregroundColor(Color(Palette.ink).opacity(0.8))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: banner

@@ -219,6 +219,7 @@ enum PanelFill {
         }
         if status.isEmpty, s.refreshing { status = L("正在刷新用量…", "Refreshing usage…") }
         m.status = status
+        (m.statusTitle, m.statusItems) = StatusText.parse(status)
         m.updated = snap.map { L("\(Log.stamp($0.at).suffix(8).prefix(5)) 更新", "updated \(Log.stamp($0.at).suffix(8).prefix(5))") } ?? ""
 
         // The timetable for the next 24 hours.
@@ -445,8 +446,47 @@ enum PanelDemo {
         st.samples = [UsageSample(at: now.addingTimeInterval(-50 * 60), org: "demo-Atlas", five: 40, week: 34.6),
                       UsageSample(at: now.addingTimeInterval(-25 * 60), org: "demo-Atlas", five: 51, week: 34.8),
                       UsageSample(at: now, org: "demo-Atlas", five: 62, week: 35)]
-        st.lastStatus = Words("✓ 刚用掉 Ember 的免费重置：5 小时 96% → 0%", "✓ Ember's free reset was just used: 5h 96% → 0%")
+        st.lastStatus = Words("已切到 Atlas｜原因：自动：5 小时用量 90%，到了切换阈值；等满 10m0s，还有 1 个会话在跑"
+                              + "｜会话：新增 3 个、更新 15 个｜Desktop：已切到 Atlas，并重启了 Desktop（0m5s）"
+                              + "｜Chrome：扩展已跟到 Atlas（未重启 Chrome）；Desktop 现在没连 Chrome，下次用时会连上"
+                              + "｜接力：已送达 1/1｜Connector：Atlas 里还要连：Hex（已在 Chrome 打开 connector 设置页：点 Connect 授权一次）；Atlas 没开放 Google Drive，要 team 管理员开",
+                              "Switched to Atlas")
         st.loginOn = true
         return (st, cfg)
     }
 }
+
+/// Takes a switch's report apart for the panel. The report is one line for the log and the
+/// notification ("已切到 Team b｜原因：…｜会话：…｜Chrome：…；…"); read as one paragraph it was
+/// too long to take in (12-17), so the panel lists it: parts without a label on top, then each
+/// "label：value" part with its "；"-separated points one per line.
+enum StatusText {
+    /// Splits `s` at `sep`, but not inside brackets: "Hex（已在 Chrome 打开…：点…）" stays whole.
+    static func split(_ s: String, on sep: Character) -> [String] {
+        var parts: [String] = [], cur = "", depth = 0
+        for ch in s {
+            if ch == "（" || ch == "(" { depth += 1 } else if ch == "）" || ch == ")" { depth = max(0, depth - 1) }
+            if ch == sep && depth == 0 { parts.append(cur); cur = "" } else { cur.append(ch) }
+        }
+        parts.append(cur)
+        return parts.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// A short name before "：" ("原因", "Desktop", "Connector") is a label; a sentence is not.
+    static func isLabel(_ s: String) -> Bool {
+        s.range(of: #"^([\x{4e00}-\x{9fff}]{1,4}|[A-Za-z]{1,10})$"#, options: .regularExpression) != nil
+    }
+
+    static func parse(_ status: String) -> (title: [String], items: [StatusItem]) {
+        var title: [String] = [], items: [StatusItem] = []
+        for part in split(status.replacingOccurrences(of: " | ", with: "｜"), on: "｜") {
+            if let r = part.range(of: "："), isLabel(String(part[..<r.lowerBound])) {
+                let lines = split(String(part[r.upperBound...]), on: "；")
+                if !lines.isEmpty { items.append(StatusItem(label: String(part[..<r.lowerBound]), lines: lines)); continue }
+            }
+            title.append(part)
+        }
+        return (title, items)
+    }
+}
+
