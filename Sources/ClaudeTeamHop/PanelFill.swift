@@ -10,6 +10,8 @@ struct PendingView {
     var running: [String] = []
     var reset = false
     var resetThere = false
+    /// A switch for this other model (Opus 5.5): no team has room for Fable.
+    var otherModel: String? = nil
 }
 
 /// What the app is doing right now, as far as the panel is concerned.
@@ -86,6 +88,11 @@ enum PanelFill {
                                   missing: snap.missing, pagesHere: snap.pagesHere, useFreeReset: cfg.useFreeReset ?? true,
                                   now: now, horizon: horizon)
         }()
+        // Automatic switching goes on with the other model there: whether it is in use at `t`.
+        func onOther(_ t: Date) -> Bool {
+            down?.stretches.contains { $0.start <= t.addingTimeInterval(60) && t < $0.end } ?? false
+        }
+        let fableName = limited.joined(separator: L("、", " and "))
         // For the headline: "；改用 Opus 5.5 能撑到 19:55".
         let downShort: String = {
             guard let down, !down.stretches.isEmpty else { return "" }
@@ -121,11 +128,20 @@ enum PanelFill {
             } else {
                 head = L("\(left) 秒后切到 \(cfg.shortName(p.team))", "Switching to \(cfg.shortName(p.team)) in \(left)s")
                 sub = reason + (p.resetThere ? L("；切过去后马上用它的免费重置", "; its free reset is used right after the switch") : "")
+                    + (p.otherModel.map { L("；所有 team 的 \(fableName) 都用完了，会话改用 \($0)", "; \(fableName) is used up on every team, sessions move to \($0)") } ?? "")
             }
         } else if let snap, let cur {
             if let e = cur.error {
                 head = L("读不到 \(cur.name) 的用量", "Can't read \(cur.name)'s usage")
                 sub = e
+            } else if let reason = leaveReason, auto, let step = snap.otherStep(policy) {
+                head = L("没有别的 team 能用 \(fableName)，接下来改用 \(other)", "No other team has \(fableName) left: on to \(other) next")
+                switch step {
+                case .stay:
+                    sub = L("\(reason)；不切 team，被 \(fableName) 挡住的会话换成 \(other) 后继续", "\(reason); no switch, sessions \(fableName) stopped move to \(other) and go on")
+                case .switchTo(let org):
+                    sub = L("\(reason)；切到 \(short(org))，会话改用 \(other)", "\(reason); switch to \(short(org)), sessions move to \(other)")
+                }
             } else if let reason = leaveReason {
                 head = auto ? L("已到切换阈值，但没有可切换的 team", "At the switch threshold, but no team to switch to") : L("已到切换阈值", "At the switch threshold")
                 sub = auto ? "\(reason)\(L("；", "; "))\(snap.nextText)" + (snap.next == nil && snap.resetFallback == nil ? downShort : "")
@@ -137,6 +153,9 @@ enum PanelFill {
                     sub = "\(who) \(why)"
                 } else if let second {
                     switch second.how {
+                    case .stuck where onOther(second.start):
+                        head = L("预计 \(away(first.end)) \(fableName) 用完，改用 \(other)", "\(fableName) expected to run out \(away(first.end)): on to \(other)")
+                        sub = L("\(who) \(why) 时没有能用 \(fableName) 的 team", "\(who) \(why) with no team left for \(fableName)") + downShort
                     case .stuck:
                         head = L("预计 \(away(first.end))没有可切换的 team", "Expected to run out of teams \(away(first.end))")
                         let back = second.end < now.addingTimeInterval(horizon)
@@ -182,7 +201,8 @@ enum PanelFill {
             } else {
                 let left = max(0, Int(p.fireAt.timeIntervalSince(now)))
                 let what = p.reset ? L("用掉 \(p.team) 的一次免费重置", "use \(p.team)'s free reset")
-                    : p.resetThere ? L("切到 \(p.team) 并用掉它的免费重置", "switch to \(p.team) and use its free reset") : L("切到 \(p.team)", "switch to \(p.team)")
+                    : p.resetThere ? L("切到 \(p.team) 并用掉它的免费重置", "switch to \(p.team) and use its free reset")
+                    : p.otherModel.map { L("切到 \(p.team) 并改用 \($0)", "switch to \(p.team) and move to \($0)") } ?? L("切到 \(p.team)", "switch to \(p.team)")
                 m.banner = Banner(text: L("\(left) 秒后\(what)", "In \(left)s: \(what)"),
                                   detail: reason + L("；取消后 30 分钟内不再自动切", "; cancel to stop automatic switching for 30 minutes"), switchNow: false)
             }
@@ -224,6 +244,7 @@ enum PanelFill {
                     switch leg.how {
                     case .reset: text = L("用免费重置，继续用 \(leg.name)", "Free reset, \(leg.name) stays in use"); kind = .reset
                     case .resumed: text = L("\(leg.name) 的额度恢复，继续用", "\(leg.name)'s limits reset, it stays in use"); kind = .reset
+                    case .stuck where onOther(leg.start): text = L("没有能用 \(fableName) 的 team：改用 \(other)", "No team left for \(fableName): on to \(other)")
                     case .stuck: text = L("没有可切换的 team，要等额度恢复", "No team to switch to: wait for limits to reset"); kind = .alert
                     case .switchedAndReset: text = L("切到 \(leg.name)，并用它的免费重置", "Switch to \(leg.name) and use its free reset")
                     default: text = L("切到 \(leg.name)", "Switch to \(leg.name)")
@@ -234,7 +255,9 @@ enum PanelFill {
                 let rest = later.dropFirst(maxSteps)
                 let more = rest.filter { $0.how == .switched || $0.how == .switchedAndReset }.count
                 let then = L("之后还会再切换 \(more) 次", "Then \(more) more \(more == 1 ? "switch" : "switches")")
-                if let gap = rest.first(where: { $0.how == .stuck }) {
+                if let gap = rest.first(where: { $0.how == .stuck }), onOther(gap.start) {
+                    planEnd = (more > 0 ? then + L("；", "; ") : L("之后 ", "Then ")) + L("\(time(gap.start)) 起 \(fableName) 用完，改用 \(other)", "\(fableName) runs out at \(time(gap.start)): on to \(other)")
+                } else if let gap = rest.first(where: { $0.how == .stuck }) {
                     let span = gap.end < now.addingTimeInterval(horizon)
                         ? L("\(Race.span(gap.start, gap.end, now: now)) 没有可切换的 team", "no team to switch to \(Race.span(gap.start, gap.end, now: now))")
                         : L("\(time(gap.start)) 起没有可切换的 team", "no team to switch to from \(time(gap.start))")
@@ -275,9 +298,11 @@ enum PanelFill {
                     + down.stretches.map { "\(Race.span($0.start, $0.end, now: now)) " + $0.teams.map(name).joined(separator: and) }.joined(separator: L("；", "; "))
             }
             m.fallbackHelp = L("\(fable) 的周限额只管 \(fable)；\(other) 只受 5 小时和整周额度限制。按现在的速度估算：5 小时额度每小时用得和现在一样多，"
-                + "整周额度按整周和 \(fable) 周的比例折算；有 team 能用 \(fable) 时先用 \(fable)。自动切换只看 \(fable)，不会替你换模型，也不会为 \(other) 切 team：到阈值时要自己在面板里点 team 切换。",
+                + "整周额度按整周和 \(fable) 周的比例折算；有 team 能用 \(fable) 时先用 \(fable)。所有 team 的 \(fable) 都用完时，自动切换改按 5 小时和整周额度选 team，"
+                + "把被 \(fable) 挡住或切换时打断的会话换成 \(other) 后让它们继续；当前 team 的 5 小时和整周还够时不切 team。之后切到 \(fable) 还有额度的 team 时，再把这些会话换回原来的模型。",
                 "\(fable)'s weekly limit holds \(fable) alone; \(other) is held only by the 5-hour and weekly limits. Estimated at the current pace: the 5-hour limit fills as fast as now, "
-                + "the weekly limit at its share of the \(fable) week; \(fable) is used whenever a team has it. Automatic switching goes by \(fable) only: it does not change your model, nor switch teams for \(other). At the threshold, click a team in the panel to switch.")
+                + "the weekly limit at its share of the \(fable) week; \(fable) is used whenever a team has it. Once \(fable) is used up on every team, automatic switching picks teams by the 5-hour and weekly limits, "
+                + "and moves the sessions \(fable) stopped, or the switch cut off, to \(other) before they go on; with room left in the current team's 5 hours and week it stays. A later switch to a team with \(fable) left moves them back.")
         } else {
             m.fallback = ""
             m.fallbackDetail = ""

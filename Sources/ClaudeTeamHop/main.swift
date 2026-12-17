@@ -19,6 +19,8 @@ sessions, watch every team's usage and move to the best one automatically.
                                 reconnected to Chrome (the menu bar app does this by itself)
   claudeteamhop chrome-probe          read the team menu of claude.ai in Chrome without switching
   claudeteamhop force-chrome <team>   fallback: restart Chrome with the extension set to <team>
+  claudeteamhop model-test <session> <model>  type /model <model> into one session and check Desktop recorded it
+  claudeteamhop other-model              what happens once Fable is out on every team, and sessions stopped by a limit
   claudeteamhop relay-test <session> [--dry-run]  send a session a harmless test message (--dry-run: print the real one)
   claudeteamhop artifacts [--all]     published pages and the team each copy lives in
   claudeteamhop relay-missed [--dry-run] [<session id>…]  resend "continue" to sessions the last switch cut off
@@ -213,6 +215,38 @@ case "relay-test":
     writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-test-\(id).json"))
     print("transcript：\(plan.sessions.first?.transcript ?? "找不到")")
     print(Relay.deliver(plan))
+
+case "model-test":
+    // model-test <session> <model id>: type `/model <id>` into one session, as the relay does, and
+    // check that Desktop recorded it. Changes that session's model; nothing is remembered.
+    guard args.count > 2, let app = Desktop.app else { print("用法：claudeteamhop model-test <local_… 会话 id> <模型 id>（Desktop 要在运行）"); exit(2) }
+    let org = DesktopLog.currentOrg()
+    print("之前：\(Models.of(args[1], org: org) ?? "读不到")")
+    let command = "/model \(args[2])"
+    let ax = AX.appElement(app)
+    let before = Relay.focusedSession()
+    let outcome = Relay.type(command, into: args[1], ax: ax, written: command,
+                             logged: "LocalSessions.setModel: sessionId=\(args[1]), model=\(args[2])")
+    if let before, before != args[1] { _ = Relay.open(before, ax: ax) }
+    print("结果：\(outcome)")
+    Thread.sleep(forTimeInterval: 2)
+    print("之后：\(Models.of(args[1], org: org) ?? "读不到")")
+
+case "other-model":
+    // other-model: what automatic switching would do now about the other model, and the sessions
+    // a model's week stopped. Changes nothing.
+    var c = cfg
+    let snap = Snapshot.take(&c)
+    let names = snap.modelNames
+    print("有自己周限额的模型：\(names.joined(separator: "、"))")
+    print("下一步：\(snap.otherStep(cfg.policy).map { "\($0)" } ?? "不涉及（有能用 \(names.first ?? "Fable") 的 team，或没到阈值）")")
+    let blocked = DesktopLog.limitBlocked()
+    for b in blocked {
+        let by = DesktopLog.byModel(b.message, models: names)
+        print("\(b.id) \(by ? "被模型周限额挡住" : "被共享额度挡住") 模型 \(Models.of(b.id, org: snap.current) ?? "?")：\(b.message.prefix(80))")
+    }
+    if blocked.isEmpty { print("没有被额度挡住的会话") }
+    print("已换到别的模型、等换回的会话：\(Models.moved())")
 
 case "artifacts":
     // artifacts [--all]            pages in use (or all) and the team each copy lives in

@@ -76,8 +76,9 @@ struct Config: Codable {
     /// true). When false, the switch notice only says that a reset is there to use by hand.
     var useFreeReset: Bool?
     /// The model to go on with once a model with a week of its own (Fable) is used up on every
-    /// team; the panel says how long it lasts (default "Opus 5.5"). Only a name to show: the app
-    /// does not change models.
+    /// team (default "Opus 5.5"). Automatic switching then picks teams by the 5-hour and weekly
+    /// limits and moves stopped sessions to it with `/model claude-opus-5-5` (the id is made from
+    /// the name); the panel says how long it lasts.
     var fallbackModel: String?
     /// The language of the panel and the menu bar title: "zh" (default) or "en". The panel's
     /// 中 / EN switch sets it.

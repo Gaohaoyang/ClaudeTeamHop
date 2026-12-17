@@ -131,14 +131,19 @@ final class FallbackModelTests: XCTestCase {
         let first = Race.span(now.addingTimeInterval(hour), now.addingTimeInterval(4 * hour), now: now)
         XCTAssertTrue(m.fallbackDetail.hasPrefix("要用 Opus 5.5 的时段：\(first) Team b；"), m.fallbackDetail)
         XCTAssertEqual(m.fallbackHelp,
-                       "Fable 的周限额只管 Fable；Opus 5.5 只受 5 小时和整周额度限制。按现在的速度估算：5 小时额度每小时用得和现在一样多，整周额度按整周和 Fable 周的比例折算；有 team 能用 Fable 时先用 Fable。自动切换只看 Fable，不会替你换模型，也不会为 Opus 5.5 切 team：到阈值时要自己在面板里点 team 切换。")
+                       "Fable 的周限额只管 Fable；Opus 5.5 只受 5 小时和整周额度限制。按现在的速度估算：5 小时额度每小时用得和现在一样多，整周额度按整周和 Fable 周的比例折算；有 team 能用 Fable 时先用 Fable。所有 team 的 Fable 都用完时，自动切换改按 5 小时和整周额度选 team，"
+                       + "把被 Fable 挡住或切换时打断的会话换成 Opus 5.5 后让它们继续；当前 team 的 5 小时和整周还够时不切 team。之后切到 Fable 还有额度的 team 时，再把这些会话换回原来的模型。")
     }
 
     /// The headline says it too when running out of Fable is the next thing coming.
     func testTheHeadlineSaysHowLongTheOtherModelLasts() {
         let m = filled([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)])
-        XCTAssertEqual(m.headline, "预计 1 小时后没有可切换的 team")
-        XCTAssertTrue(m.subline.hasSuffix("；改用 Opus 5.5 能撑到 \(at(4 * hour))"), m.subline)
+        // Automatic switching goes on with Opus 5.5 then (the user chose this on 12-17).
+        XCTAssertEqual(m.headline, "预计 1 小时后 Fable 用完，改用 Opus 5.5")
+        XCTAssertEqual(m.subline, "TC 5 小时到 90% 时没有能用 Fable 的 team；改用 Opus 5.5 能撑到 \(at(4 * hour))")
+        // The timetable's row for it is a change, not a warning.
+        XCTAssertEqual(m.steps.dropFirst().first?.text, "没有能用 Fable 的 team：改用 Opus 5.5")
+        XCTAssertEqual(m.steps.dropFirst().first?.kind, .change)
     }
 
     func testEveryStretchIsListed() {
@@ -150,8 +155,8 @@ final class FallbackModelTests: XCTestCase {
     /// Fable already out on every team: the team in use goes on with the other model.
     func testWithFableAlreadyOutTheTeamInUseGoesOn() {
         let m = filled([team("cur", five: 10, week: 10, fable: 96), team("b", five: 0, week: 30, fable: 100)])
-        XCTAssertEqual(m.headline, "已到切换阈值，但没有可切换的 team")
-        XCTAssertEqual(m.subline, "Fable 周用量 96%；没有符合条件的 team；改用 Opus 5.5 24 小时内都够用")
+        XCTAssertEqual(m.headline, "没有别的 team 能用 Fable，接下来改用 Opus 5.5")
+        XCTAssertEqual(m.subline, "Fable 周用量 96%；不切 team，被 Fable 挡住的会话换成 Opus 5.5 后继续")
         XCTAssertEqual(m.fallback, "Fable 用完时改用 Opus 5.5：24 小时内都够用")
         XCTAssertEqual(m.fallbackDetail,
                        "要用 Opus 5.5 的时段：\(Race.span(now.addingTimeInterval(minute), now.addingTimeInterval(24 * hour), now: now)) Team cur、Team b")

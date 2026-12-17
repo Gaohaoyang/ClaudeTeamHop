@@ -11,6 +11,11 @@ struct SwitchOptions {
     /// Use the target team's free reset as soon as Desktop is on it (the fallback when no team
     /// could be switched to as it was; see `Policy.resetFallback`).
     var resetThere = false
+    /// Go on with this model ("claude-opus-5-5") on the target team: no team has room for the
+    /// models named in `modelNames` (Fable). The relay moves the sessions on one of them, or
+    /// stopped by its week, to it first.
+    var otherModel: String?
+    var modelNames: [String] = []
 }
 
 struct SwitchReport: Codable {
@@ -242,6 +247,39 @@ enum Switcher {
         return names
     }
 
+    /// The model changes that go with the relay. On the other model (`options.otherModel`): the
+    /// sessions it continues that are on a model with a week of its own, or that such a week
+    /// stopped. Otherwise, sessions moved to the other model earlier go back to the model they
+    /// were on, when the target team has room for it; idle ones too, as no turn runs after a switch.
+    static func modelChanges(_ plan: Relay.Plan, options: SwitchOptions, to team: Team,
+                             blocked: [(id: String, message: String)], cfg: Config) -> [Relay.ModelSet] {
+        let org = team.orgUuid
+        if let other = options.otherModel {
+            let sessions = plan.sessions.map { item in
+                (id: item.sessionId, title: item.title, model: Models.of(item.sessionId, org: org),
+                 byModel: blocked.contains { $0.id == item.sessionId && DesktopLog.byModel($0.message, models: options.modelNames) })
+            }
+            return Models.toOther(sessions, other: other, names: options.modelNames)
+        }
+        let moved = Models.moved()
+        guard !moved.isEmpty, let org else { return [] }
+        let u = Usage.usage(orgUuid: org, name: team.name)
+        guard u.error == nil, (u.modelPeak?.utilization ?? 0) < cfg.policy.targetWeeklyMax else {
+            Log.info("\(team.name) 的 \(u.modelPeak?.name ?? "Fable") 周额度不够（或读不到），\(moved.count) 个换到别的模型的会话先不换回")
+            return []
+        }
+        var current: [String: String?] = [:], titles: [String: String] = [:]
+        for id in moved.keys {
+            guard let rec = Relay.sessionRecord(id, preferOrg: org), (rec["isArchived"] as? Bool) != true else { continue }
+            current[id] = rec["model"] as? String
+            titles[id] = rec["title"] as? String
+        }
+        let other = Models.id(cfg.fallbackModel ?? "Opus 5.5")
+        // Gone, or put on yet another model since: no longer to be moved back.
+        Models.forget(moved.keys.filter { (current[$0] ?? nil) != other })
+        return Models.back(moved, current: current, titles: titles, other: other)
+    }
+
     /// Desktop first, then Chrome, then the relay. Every step is checked against Desktop's log
     /// or the extension's storage; a failed step is reported, never skipped silently.
     static func run(to target: Team, cfg inCfg: Config, options: SwitchOptions = SwitchOptions()) -> SwitchReport {
@@ -251,7 +289,8 @@ enum Switcher {
         let fromOrg = DesktopLog.currentOrg()
         let fromName = cfg.name(of: fromOrg)
         Log.info("开始切换：\(fromName) → \(team.name)｜原因：\(options.trigger)")
-        let limited = DesktopLog.limitBlockedSessions()
+        let blocked = DesktopLog.limitBlocked()
+        let limited = blocked.map(\.id)
         var switched = false
         var sessionSync = "未同步"
 
@@ -410,9 +449,12 @@ enum Switcher {
             let cutAt = DesktopLog.lastOrgChange().map(\.at).flatMap { $0 >= t0.addingTimeInterval(-1) ? $0 : nil } ?? Date()
             affected = Switcher.affected(since: t0, cutAt: cutAt, from: fromOrg, to: team.orgUuid)
             let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
-            let plan = Relay.makePlan(to: team, affected: affected, limited: desktopOk ? limited : [], fromName: fromName,
+            var plan = Relay.makePlan(to: team, affected: affected, limited: desktopOk ? limited : [], fromName: fromName,
                                       relayID: f.string(from: t0), cutAt: cutAt)
-            if !plan.sessions.isEmpty && options.relay && (cfg.relayEnabled ?? true) {
+            if desktopOk {
+                plan = Relay.with(modelChanges(plan, options: options, to: team, blocked: blocked, cfg: cfg), plan, back: options.otherModel == nil)
+            }
+            if (!plan.sessions.isEmpty || plan.models != nil) && options.relay && (cfg.relayEnabled ?? true) {
                 let file = Paths.logDir.appendingPathComponent("relay-\(f.string(from: t0)).json")
                 writeJSON(plan, to: file)
                 planPath = file.path

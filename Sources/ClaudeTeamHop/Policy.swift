@@ -46,6 +46,26 @@ struct Policy {
         return nil
     }
 
+    /// The same for a model that only the 5 hours and the whole week hold (Opus 5.5): a model's
+    /// own week (Fable's) is left out.
+    func sharedLeaveReason(_ u: OrgUsage) -> String? {
+        var shared = u
+        shared.models = nil
+        return leaveReason(shared)
+    }
+
+    /// Best team for such a model, once no team can be used with the one that has a week of its
+    /// own: picked as `best` picks, with model weeks not counted.
+    func bestShared(_ usages: [OrgUsage], current: String?, missing: [String: [String]], pagesHere: [String: Int] = [:]) -> OrgUsage? {
+        let shared = usages.map { u -> OrgUsage in
+            var u = u
+            u.models = nil
+            return u
+        }
+        guard let pick = best(shared, current: current, missing: missing, pagesHere: pagesHere) else { return nil }
+        return usages.first { $0.orgUuid == pick.orgUuid }
+    }
+
     func eligible(_ u: OrgUsage) -> Bool {
         u.error == nil && (u.fiveHour?.utilization ?? 0) < targetFiveHourMax && u.weeklyPeak < targetWeeklyMax
     }
@@ -93,8 +113,39 @@ struct Snapshot {
     var pagesHere: [String: Int] = [:]
     /// With no team to switch to as it is: the one to switch to and use its free reset there.
     var resetFallback: ResetFallback? = nil
+    /// With neither: the team to go on with the other model (Opus 5.5) on, picked by the 5 hours
+    /// and the whole week alone; set only when some team's model week (Fable's) is why there is none.
+    var otherNext: OrgUsage? = nil
 
     var currentUsage: OrgUsage? { usages.first { $0.orgUuid == current } }
+
+    /// The models with a week of their own (Fable), as the usage names them.
+    var modelNames: [String] {
+        var names: [String] = []
+        for u in usages where u.error == nil {
+            for m in u.models ?? [] where !names.contains(m.name) { names.append(m.name) }
+        }
+        return names
+    }
+
+    /// What happens at the switch threshold once no team can be used with the model that has a
+    /// week of its own (Fable) as it is, nor through a free reset: go on with the other model.
+    enum OtherStep: Equatable {
+        /// The team in use has room in its 5 hours and whole week: stay, and move the sessions
+        /// the model's week stopped to the other model.
+        case stay
+        /// Switch to this team for the other model.
+        case switchTo(String)
+    }
+
+    /// Nil when there is a team for the first model (or its fallback), when the current team is
+    /// not at the threshold, and when the other model has no team either.
+    func otherStep(_ policy: Policy) -> OtherStep? {
+        guard leaveReason != nil, next == nil, resetFallback == nil, let u = currentUsage, u.error == nil else { return nil }
+        // At the threshold by the model's week alone.
+        if policy.sharedLeaveReason(u) == nil { return .stay }
+        return otherNext.map { .switchTo($0.orgUuid) }
+    }
 
     /// Puts a reading of one team that is newer than the snapshot's into it, and judges again
     /// whether to leave when it is the team Desktop is on. A free reset empties a team's limits
@@ -132,12 +183,14 @@ struct Snapshot {
         let cu = usages.first { $0.orgUuid == current }
         let pages = Artifacts.coverage(orgs: ids)
         let next = policy.best(usages, current: current, missing: missing, pagesHere: pages.have)
+        let fallback = next == nil && (cfg.useFreeReset ?? true) ? policy.resetFallback(usages, current: current, missing: missing) : nil
         return Snapshot(at: Date(), current: current, usages: usages, missing: missing, reconnect: reconnect, blocked: blocked,
                         next: next,
                         leaveReason: cu.flatMap { policy.leaveReason($0) },
                         pagesInUse: pages.total, pagesHere: pages.have,
-                        resetFallback: next == nil && (cfg.useFreeReset ?? true)
-                            ? policy.resetFallback(usages, current: current, missing: missing) : nil)
+                        resetFallback: fallback,
+                        otherNext: next == nil && fallback == nil
+                            ? policy.bestShared(usages, current: current, missing: missing, pagesHere: pages.have) : nil)
     }
 
     /// "Google Drive（team 未开放）、Hex": marks the ones the user cannot connect themselves.

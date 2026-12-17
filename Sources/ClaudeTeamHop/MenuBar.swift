@@ -42,6 +42,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var reset: ResetGrant?
         /// A switch to the fallback team, whose free reset is used as soon as Desktop is on it.
         var resetThere = false
+        /// A switch for the other model (Opus 5.5): no team has room for these models (Fable),
+        /// and the relay moves the sessions on them to it.
+        var otherModel: [String]? = nil
     }
     private var pending: Pending?
     private var checking = false
@@ -56,6 +59,10 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var afterReset: OrgUsage?
     /// Teams whose free reset was tried without success, and until when it is left alone.
     private var resetHold: [String: Date] = [:]
+    /// Sessions moved to the other model where they stood (no switch), and when: a session is
+    /// not tried again for half an hour.
+    private var otherTried: [String: Date] = [:]
+    private var otherChecking = false
 
     /// Runs while the last switch has left Chrome on the team Desktop's connection to it still
     /// carries: looks for Desktop to dial that connection again, then moves Chrome over.
@@ -242,6 +249,31 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 updateTitle()
                 return
             }
+            // No team for the model with a week of its own (Fable): go on with the other one
+            // (the user chose this on 12-17), where Desktop is or on the best team for it.
+            let names = snap.modelNames
+            let otherName = cfg.fallbackModel ?? "Opus 5.5"
+            switch snap.otherStep(cfg.policy) {
+            case .stay:
+                continueOnOther(cfg, names: names)
+                return
+            case .switchTo(let org):
+                guard let team = cfg.team(uuid: org) else { break }
+                var p = Pending(team: team, fireAt: Date().addingTimeInterval(Self.grace), reason: reason, from: snap.current, usage: snap.currentUsage)
+                p.otherModel = names
+                pending = p
+                let fable = names.joined(separator: "、")
+                let wait = cfg.policy.idleWaitMax > 0 ? "；有会话在跑就等它这一轮跑完（最多 \(mmss(cfg.policy.idleWaitMax))）" : ""
+                let plan = "所有 team 的 \(fable) 都用完了，\(Int(Self.grace)) 秒后切到 \(team.name)（按 5 小时和整周额度选的），把会话换成 \(otherName) 后让它们继续"
+                Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，\(plan)\(wait)\(noReset)")
+                notify("ClaudeTeamHop · 即将切换并改用 \(otherName)",
+                       "\(cfg.name(of: snap.current)) \(reason)，\(plan)\(wait)。Desktop 里没发出的草稿会被删掉，要取消，点菜单栏的 ClaudeTeamHop。")
+                armPending(after: Self.grace)
+                updateTitle()
+                return
+            case nil:
+                break
+            }
             if lastNoTargetNotice.map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
                 Log.info("到切换阈值：\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切\(noReset)" + (hint.isEmpty ? "" : "；\(hint)"))
                 notify("ClaudeTeamHop", "\(cfg.name(of: snap.current)) \(reason)，但没有符合条件的 team 可以切" + (hint.isEmpty ? "" : "。\(hint)"))
@@ -294,6 +326,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                            "Desktop is no longer on \(cfg.name(of: from)): this automatic switch is called off"))
                     return
                 }
+                if p.otherModel != nil, let u = usage, cfg.policy.sharedLeaveReason(u) == nil {
+                    self.dropPending(Words("\(u.name) 的 5 小时和整周用量回到阈值以下了，不切 team",
+                                           "\(u.name)'s 5-hour and weekly usage is back under the threshold: no switch"))
+                    return
+                }
                 if let u = usage, cfg.policy.leaveReason(u) == nil {
                     self.dropPending(Words("\(u.name) 的用量回到阈值以下了，这次自动切换取消",
                                            "\(u.name)'s usage is back under the threshold: this automatic switch is called off"))
@@ -311,8 +348,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     }
                     self.doSwitch(p.team, label: "自动切换（\(p.reason)）",
                                   trigger: "自动：\(p.reason)，到了切换阈值" + (p.resetThere ? "；没有直接能切的 team，切过去后用它的免费重置" : "")
+                                      + (p.otherModel.map { "；所有 team 的 \($0.joined(separator: "、")) 都用完了，改用 \(cfg.fallbackModel ?? "Opus 5.5")" } ?? "")
                                       + (note.map { "；\($0)" } ?? ""),
-                                  resetThere: p.resetThere)
+                                  resetThere: p.resetThere, otherModel: p.otherModel)
                 case .wait:
                     let names = waitFor.map { "「\($0.title)」" }.joined()
                     if p.waitingSince == nil {
@@ -384,6 +422,45 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// No team has room for the model with a week of its own (Fable), and the team in use has
+    /// room in its 5 hours and whole week: no switch. The sessions that model's week stopped
+    /// are moved to the other model (Opus 5.5) and continued. Each is tried once in half an hour.
+    private func continueOnOther(_ cfg: Config, names: [String]) {
+        guard !otherChecking, !busy else { return }
+        otherChecking = true
+        let now = Date()
+        let tried = Set(otherTried.filter { now.timeIntervalSince($0.value) < 30 * 60 }.keys)
+        let other = Models.id(cfg.fallbackModel ?? "Opus 5.5"), otherName = cfg.fallbackModel ?? "Opus 5.5"
+        DispatchQueue.global(qos: .utility).async {
+            let org = DesktopLog.currentOrg()
+            let ids = DesktopLog.limitBlocked().filter { DesktopLog.byModel($0.message, models: names) && !tried.contains($0.id) }.map(\.id)
+            let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
+            let plan = Models.stayPlan(ids, org: org, here: cfg.name(of: org), other: other, names: names, relayID: "model-\(f.string(from: now))")
+            DispatchQueue.main.async {
+                self.otherChecking = false
+                guard !plan.sessions.isEmpty, !self.busy, self.pending == nil else { return }
+                for s in plan.sessions { self.otherTried[s.sessionId] = now }
+                let fable = names.joined(separator: "、"), n = plan.sessions.count
+                if Reset.rehearsal {
+                    self.lastStatus = Words("演练：本来会把 \(n) 个被 \(fable) 挡住的会话换成 \(otherName) 并让它们继续",
+                                            "Rehearsal: \(n) sessions stopped by \(fable) would have moved to \(otherName)")
+                    Log.info(self.lastStatus.zh + "：" + plan.sessions.map { "「\($0.title)」" }.joined())
+                    self.updateTitle()
+                    return
+                }
+                Log.info("所有 team 的 \(fable) 都用完了，\(cfg.name(of: org)) 的 5 小时和整周还有额度：不切 team，把 \(n) 个被 \(fable) 挡住的会话换成 \(otherName) 后让它们继续："
+                         + plan.sessions.map { "「\($0.title)」" }.joined())
+                writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-\(plan.sessions[0].marker.split(separator: " ").last ?? "model").json"))
+                self.background("改用 \(otherName)") {
+                    let r = Relay.deliver(plan)
+                    Log.info("换模型接力：\(r)")
+                    return Words("所有 team 的 \(fable) 都用完了，被挡住的会话改用 \(otherName)：\(r)",
+                                 "\(fable) is used up on every team: stopped sessions moved to \(otherName) (the log has the details)")
+                }
+            }
+        }
+    }
+
     /// What came of a free reset, in English for the panel (the report itself is the log's line).
     static func english(_ report: Reset.Report, team: String) -> String {
         switch report.outcome {
@@ -420,10 +497,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         pendingTimer?.invalidate()
         pending = nil
         let waited = p.waitingSince.map { "；等了 \(mmss(Date().timeIntervalSince($0)))，在菜单里点了现在就切" } ?? ""
-        doSwitch(p.team, label: "自动切换（\(p.reason)）", trigger: "自动：\(p.reason)，到了切换阈值\(waited)", resetThere: p.resetThere)
+        doSwitch(p.team, label: "自动切换（\(p.reason)）", trigger: "自动：\(p.reason)，到了切换阈值\(waited)", resetThere: p.resetThere,
+                 otherModel: p.otherModel)
     }
 
-    private func doSwitch(_ team: Team, label: String, trigger: String, resetThere: Bool = false) {
+    private func doSwitch(_ team: Team, label: String, trigger: String, resetThere: Bool = false, otherModel: [String]? = nil) {
         if Reset.rehearsal {
             lastStatus = Words("演练，没有真的切 team：本来会切到 \(team.name)（\(trigger)）", "Rehearsal, no team was switched: it would have switched to \(team.name)")
             Log.info(lastStatus.zh)
@@ -433,6 +511,10 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var options = SwitchOptions()
         options.trigger = trigger
         options.resetThere = resetThere
+        if let names = otherModel {
+            options.otherModel = Models.id(cfg.fallbackModel ?? "Opus 5.5")
+            options.modelNames = names
+        }
         handoffOrg = team.orgUuid
         step = nil
         background(label) {
@@ -515,7 +597,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         st.samples = samples
         st.pending = pending.map { p in
             PendingView(team: p.team.name, org: p.team.orgUuid, fireAt: p.fireAt, reason: p.reason, waitingSince: p.waitingSince,
-                        running: p.running.map(\.title), reset: p.reset != nil, resetThere: p.resetThere)
+                        running: p.running.map(\.title), reset: p.reset != nil, resetThere: p.resetThere,
+                        otherModel: p.otherModel == nil ? nil : (Config.load().fallbackModel ?? "Opus 5.5"))
         }
         st.busy = busy
         st.resetting = resetting

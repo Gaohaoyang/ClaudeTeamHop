@@ -35,9 +35,27 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   another model (Opus 5.5) would add: until when it lasts at the current pace, using Fable
   first and the other model only while no team has Fable, and every stretch that needs the other
   model with the teams it runs on (e.g. `Fable 用完时改用 Opus 5.5：能撑到 19:55，还有 19 小时` and
-  `要用 Opus 5.5 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`). The app does not change models, nor switch teams
-  for the other model: that is done by hand in Desktop and in the panel. Set `fallbackModel` in
+  `要用 Opus 5.5 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`). Set `fallbackModel` in
   the config to name another model.
+- Once no team has room for Fable (none can be switched to, not even through a free reset),
+  automatic switching goes on with Opus 5.5:
+  - While the team in use still has room in its 5 hours and its whole week, it stays. Sessions
+    that Fable's week stopped (Desktop's log says "your Fable limit") are moved to Opus 5.5 and
+    told to go on. Each is tried once in half an hour.
+  - When the team in use reaches 90% of its 5 hours or 95% of its week, the team switched to is
+    the best one by those two limits alone, after the usual notice and wait. The sessions the
+    switch cut off, or that a limit stopped, are moved to Opus 5.5 if they are on Fable or Fable
+    stopped them, and then continued.
+  - A later switch to a team with Fable left moves those sessions back to the model they were
+    on, idle ones too. A session put on another model by hand since is left alone.
+
+  A model is changed the way a person changes it: the app types `/model claude-opus-5-5` into
+  the session's prompt box (the id comes from `fallbackModel`) and waits for Desktop's log to show
+  `LocalSessions.setModel` for it. Desktop keeps the model in the session's record, and the
+  sessions copied to the next team keep it. A prompt box that already holds text is left
+  alone, and a session whose model did not change is not told to go on on Fable.
+  `claudeteamhop other-model` shows what would happen now, and `claudeteamhop model-test
+  <session> <model>` changes one session's model the same way.
 - The panel and the menu bar title speak Chinese or English: the 中 / EN switch next to the
   refresh button sets `language` in the config (`zh`, the default, or `en`). Logs,
   notifications and the command line stay in Chinese, and so do the progress lines of a

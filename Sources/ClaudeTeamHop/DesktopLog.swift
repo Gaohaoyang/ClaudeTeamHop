@@ -368,15 +368,30 @@ enum DesktopLog {
     /// Sessions whose latest cycle in the last `hours` ended on a usage limit and that have not
     /// had a healthy cycle since.
     static func limitBlockedSessions(hours: Double = 6) -> [String] {
-        let since = Date().addingTimeInterval(-hours * 3600)
-        var blocked: [String: Date] = [:]
-        for line in lines(since: since, bytes: 10_000_000) {
-            if let g = groups(#"\[CCD CycleHealth\] (local_[0-9a-f-]+) api_error .*(limit|usage)"#, line) {
-                blocked[g[1]] = date(line)
+        limitBlocked(hours: hours).map(\.id)
+    }
+
+    /// The same, each with Desktop's message for the limit ("You've hit your 5-hour limit · …",
+    /// "… your Fable limit resets Dec 18 at 12pm …").
+    static func limitBlocked(hours: Double = 6) -> [(id: String, message: String)] {
+        limitBlocked(in: lines(since: Date().addingTimeInterval(-hours * 3600), bytes: 10_000_000))
+    }
+
+    static func limitBlocked(in lines: [String]) -> [(id: String, message: String)] {
+        var blocked: [String: (at: Date, message: String)] = [:]
+        for line in lines {
+            if let g = groups(#"\[CCD CycleHealth\] (local_[0-9a-f-]+) api_error[^:]*: (.*)$"#, line),
+               g[2].range(of: "limit|usage", options: [.regularExpression, .caseInsensitive]) != nil {
+                blocked[g[1]] = (date(line) ?? .distantPast, g[2])
             } else if let g = groups(#"\[CCD CycleHealth\] healthy cycle for (local_[0-9a-f-]+)"#, line) {
                 blocked[g[1]] = nil
             }
         }
-        return blocked.sorted { $0.value < $1.value }.map(\.key)
+        return blocked.sorted { $0.value.at < $1.value.at }.map { (id: $0.key, message: $0.value.message) }
+    }
+
+    /// Whether a limit message is about a model's own week ("your Fable limit"), one of `models`.
+    static func byModel(_ message: String, models: [String]) -> Bool {
+        models.contains { message.range(of: "\($0) limit", options: .caseInsensitive) != nil }
     }
 }

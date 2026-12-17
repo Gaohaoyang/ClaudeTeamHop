@@ -18,12 +18,25 @@ enum Relay {
         var transcript: String?
         /// Messages that were waiting in the session's queue when it was cut off, added to `message`.
         var queued: Int?
+        /// Said in the message when the session's model changed first (`Plan.models`).
+        var modelNote: String? = nil
+        /// The message is of no use unless that change went through: the model it is on is used up.
+        var needsModel: Bool? = nil
+    }
+    /// A session's model to change before any message goes out (`Models`).
+    struct ModelSet: Codable, Equatable {
+        var sessionId: String
+        var title: String
+        var model: String
+        /// The model it was on.
+        var from: String?
     }
     struct Plan: Codable {
         var createdAt: String
         var from: String
         var to: String
         var sessions: [Item]
+        var models: [ModelSet]? = nil
     }
 
     static func sessionRecord(_ id: String, preferOrg: String) -> [String: Any]? {
@@ -175,6 +188,19 @@ enum Relay {
         return Plan(createdAt: Log.stamp(), from: fromName, to: to.name, sessions: items)
     }
 
+    /// Puts model changes on a plan: each changed session that gets a message is told about it.
+    /// `back`: the sessions go back to the model they were on.
+    static func with(_ changes: [ModelSet], _ plan: Plan, back: Bool) -> Plan {
+        var plan = plan
+        plan.models = changes.isEmpty ? nil : changes
+        for c in changes {
+            guard let i = plan.sessions.firstIndex(where: { $0.sessionId == c.sessionId }) else { continue }
+            plan.sessions[i].modelNote = Models.note(c, back: back)
+            plan.sessions[i].needsModel = back ? nil : true
+        }
+        return plan
+    }
+
     enum Outcome: Equatable { case sent, draft, failed(String) }
 
     /// The session Desktop has in front, from its log.
@@ -202,11 +228,18 @@ enum Relay {
     /// Types `item.message` into its session's prompt box and presses Send. A box that already
     /// holds text (a draft, or words Desktop gave back after the interruption) is left alone.
     static func send(_ item: Item, ax: AXUIElement) -> Outcome {
-        guard let box = open(item.sessionId, ax: ax) else { return .failed("打不开这个会话或找不到输入框") }
+        type(item.message, into: item.sessionId, ax: ax, written: item.marker,
+             logged: "LocalSessions.sendMessage: sessionId=\(item.sessionId)")
+    }
+
+    /// Opens session `id`, puts `text` in its prompt box and presses Send. Done once the box shows
+    /// `written` and Desktop's log has a line with `logged` after the press.
+    static func type(_ text: String, into id: String, ax: AXUIElement, written: String, logged: String) -> Outcome {
+        guard let box = open(id, ax: ax) else { return .failed("打不开这个会话或找不到输入框") }
         if !AX.value(box).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .draft }
         AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, item.message as CFString)
-        guard waitFor(3, every: 0.3, { AX.value(box).contains(item.marker) ? true : nil }) != nil else {
+        AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, text as CFString)
+        guard waitFor(3, every: 0.3, { AX.value(box).contains(written) ? true : nil }) != nil else {
             return .failed("消息没写进输入框")
         }
         let button = waitFor(5, every: 0.5) {
@@ -214,10 +247,10 @@ enum Relay {
         }
         let t = Date()
         guard let button, AX.press(button) else { return .failed("找不到或按不下发送按钮") }
-        let logged = waitFor(10, every: 0.5) {
-            DesktopLog.lines(since: t.addingTimeInterval(-1)).contains { $0.contains("LocalSessions.sendMessage: sessionId=\(item.sessionId)") } ? true : nil
+        let seen = waitFor(10, every: 0.5) {
+            DesktopLog.lines(since: t.addingTimeInterval(-1)).contains { $0.contains(logged) } ? true : nil
         }
-        return logged != nil ? .sent : .failed("按了发送，但 Desktop 没有记下这条消息")
+        return seen != nil ? .sent : .failed("按了发送，但 Desktop 没有记下")
     }
 
     /// Sends every message, checks each one reached its transcript, then puts back the session
@@ -227,7 +260,18 @@ enum Relay {
         let ax = AX.appElement(app)
         let before = focusedSession()
         var sent: [Item] = [], drafts: [String] = [], failed: [String] = []
-        for item in plan.sessions {
+        // Models first, so that the messages run on the model they are meant for.
+        let models = Models.apply(plan.models ?? [], ax: ax)
+        for var item in plan.sessions {
+            if let note = item.modelNote {
+                if models.done.contains(item.sessionId) {
+                    let tail = "（\(item.marker)）"
+                    if item.message.hasSuffix(tail) { item.message = String(item.message.dropLast(tail.count)) + "\n" + note + tail }
+                } else if item.needsModel == true {
+                    failed.append("\(item.title)（模型没换成，没发继续消息）")
+                    continue
+                }
+            }
             var outcome = send(item, ax: ax)
             if case .failed = outcome { Thread.sleep(forTimeInterval: 2); outcome = send(item, ax: ax) }
             switch outcome {
@@ -240,8 +284,10 @@ enum Relay {
         let unseen = waitForDelivery(Plan(createdAt: plan.createdAt, from: plan.from, to: plan.to, sessions: sent), timeout: 30)
         failed += unseen.map { "\($0.title)（对话记录里没看到）" }
         if let before, !plan.sessions.contains(where: { $0.sessionId == before }) { _ = open(before, ax: ax) }
-        var text = "已送达 \(sent.count - unseen.count)/\(plan.sessions.count)"
+        var text = plan.sessions.isEmpty ? "" : "已送达 \(sent.count - unseen.count)/\(plan.sessions.count)"
+        if let m = models.text { text += (text.isEmpty ? "" : "；") + m }
         if !drafts.isEmpty { text += "；输入框里有没发出的文字、没动：" + drafts.joined(separator: "、") }
+        if text.hasPrefix("；") { text.removeFirst() }
         if !failed.isEmpty { text += "；没送到：" + failed.joined(separator: "、") }
         return text
     }
