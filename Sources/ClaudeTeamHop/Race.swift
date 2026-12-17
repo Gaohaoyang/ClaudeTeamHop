@@ -16,9 +16,14 @@ struct Runner: Equatable {
     var orgUuid: String
     var name: String
     var role: RaceRole
-    /// How much of the 5-hour window and of the tighter week is used, in percent (nil: not known).
+    /// How much of the 5-hour window and of the week is used, in percent (nil: not known), and
+    /// when each resets (nil: not known; a 5-hour window nothing was used of has not started).
     var fiveUsed: Double?
     var weekUsed: Double?
+    var fiveResetsAt: Date?
+    var weekResetsAt: Date?
+    /// The models with a week of their own (Fable), each with how much of it is used.
+    var models: [ModelLimit] = []
     /// On the bench: what holds it, and when it can be switched to again.
     var why: String?
     var back: Date?
@@ -85,7 +90,10 @@ enum Race {
                 return r
             }
             r.fiveUsed = u.fiveHour.map { min(100, $0.utilization) }
-            r.weekUsed = u.sevenDay == nil && u.modelPeak == nil ? nil : min(100, u.weeklyPeak)
+            r.weekUsed = u.sevenDay.map { min(100, $0.utilization) }
+            r.fiveResetsAt = u.fiveHour?.resetsAt
+            r.weekResetsAt = u.sevenDay?.resetsAt
+            r.models = (u.models ?? []).map { ModelLimit(name: $0.name, utilization: min(100, $0.utilization), resetsAt: $0.resetsAt) }
             if u.orgUuid == snap.current { r.role = .running; return r }
             r.role = u.orgUuid == next ? .next : policy.eligible(u) ? .ready : .bench
             // The next team can be one that is still waiting for a limit: say what and until when.
@@ -153,6 +161,21 @@ enum Race {
     static func time(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let text = clock(date, now: now, calendar: calendar)
         return text.hasPrefix("今天 ") ? String(text.dropFirst(3)) : text
+    }
+
+    /// When a limit resets, as short as it can be said: "14:05" today, "明天 02:10", "周五 12:00"
+    /// in the days after, the date from a week on (the weekday alone would read as today), and
+    /// "已重置" for a time that has passed (the reading is from before the reset).
+    static func resetTime(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard date > now else { return "已重置" }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
+        guard (2...6).contains(days) else { return time(date, now: now, calendar: calendar) }
+        let f = DateFormatter()
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.dateFormat = "HH:mm"
+        let weekday = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][calendar.component(.weekday, from: date) - 1]
+        return "\(weekday) \(f.string(from: date))"
     }
 
     /// "18:45–19:00", "明天 02:55–06:00": a stretch of time, naming its day once.

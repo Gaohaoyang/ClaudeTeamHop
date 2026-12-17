@@ -120,7 +120,7 @@ final class TimetableTests: XCTestCase {
         XCTAssertEqual(m.planNote, "最近没有用量")
         // The headline's second line does not repeat the speed: it gives the team's usage.
         XCTAssertEqual(m.headline, "24 小时内不用切换")
-        XCTAssertEqual(m.subline, "Team cur 已用：5 小时 10% · 周 0%")
+        XCTAssertEqual(m.subline, "Team cur 已用：5 小时 10% · 周 0% · Fable 周 0%")
     }
 
     func testAfterTheLastChangeTheTimetableSaysTheQuotaLasts() {

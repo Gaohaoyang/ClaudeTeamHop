@@ -34,13 +34,14 @@ final class RaceTests: XCTestCase {
         XCTAssertEqual(lineup.map(\.role), [.bench, .running, .next, .ready, .bench])
     }
 
-    /// Each team shows how much is used, as Claude's own usage page does: of the 5-hour window and
-    /// of the tighter week (the whole week or a model's own).
+    /// Each team shows how much is used, as Claude's own usage page does: of the 5-hour window, of
+    /// the week, and of a model's own week.
     func testEachTeamShowsHowMuchOfEachWindowIsUsed() {
         let r = Race.lineup(snapshot([team("cur", five: 3, week: 1, fable: 65)], current: "cur", next: nil),
                             policy: policy, order: ["cur"], now: now)[0]
         XCTAssertEqual(r.fiveUsed, 3)
-        XCTAssertEqual(r.weekUsed, 65)
+        XCTAssertEqual(r.weekUsed, 1)
+        XCTAssertEqual(r.models.map(\.utilization), [65])
     }
 
     func testUsageOverTheLimitShowsAsFull() {

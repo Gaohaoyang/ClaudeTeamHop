@@ -29,6 +29,18 @@ enum Palette {
 }
 
 
+/// One limit of a team: how much of it is used and when it resets.
+struct PanelBar: Equatable {
+    /// "5 小时", "周", "Fable".
+    var label: String
+    /// Percent used (nil: not known).
+    var used: Double?
+    /// "14:05", "明天 02:10", "周五 12:00"; "未开始" for a 5-hour window nothing was used of; "" when not known.
+    var resets: String
+    /// The tooltip: "周额度已用 35%，12月21日 07:00 重置（还有 4 天 4 小时）".
+    var help: String
+}
+
 /// One team in the list.
 struct PanelRow: Identifiable, Equatable {
     var id: String { org }
@@ -36,9 +48,8 @@ struct PanelRow: Identifiable, Equatable {
     var name: String
     var short: String
     var role: RaceRole
-    /// Percent used of the 5-hour window and of the tighter week.
-    var fiveUsed: Double?
-    var weekUsed: Double?
+    /// Its limits, each with a bar: the 5-hour window, the week, and each model's own week.
+    var bars: [PanelBar]
     /// "3 小时 40 分后到 90%", "2 天 3 小时后回来 · Fable 周 87%".
     var detail: String
 }
@@ -127,7 +138,7 @@ private struct Hairline: View {
 
 struct PanelView: View {
     @ObservedObject var model: PanelModel
-    static let width: CGFloat = 520
+    static let width: CGFloat = 580
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -137,15 +148,23 @@ struct PanelView: View {
             plan
             Hairline()
             VStack(spacing: 0) {
-                HStack {
+                let widths = BarWidths(model.rows)
+                // The two columns of every bar line: how much is used, and when that limit resets.
+                HStack(spacing: 0) {
                     Spacer()
-                    Text("已用额度").font(.system(size: 9.5)).tracking(0.5).foregroundColor(Color(Palette.mute))
+                    HStack(spacing: BarWidths.gap) {
+                        Text("已用额度").frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(BarWidths.resetsTitle).frame(width: widths.resets, alignment: .trailing)
+                    }
+                    .font(.system(size: 9.5))
+                    .foregroundColor(Color(Palette.mute))
+                    .frame(width: widths.total)
                 }
                 .padding(.horizontal, 6)
                 .padding(.top, 2)
                 ForEach(Array(model.rows.enumerated()), id: \.element.id) { i, row in
                     if i > 0 { Hairline().padding(.leading, 62) }
-                    TeamRow(row: row, busy: model.busy) { model.actions.switchTo(row.name) }
+                    TeamRow(row: row, busy: model.busy, widths: widths) { model.actions.switchTo(row.name) }
                 }
             }
             .padding(.vertical, -6)
@@ -311,9 +330,31 @@ private struct RoleChip: View {
     }
 }
 
+/// How wide the columns of the bar lines are: as wide as their longest text, so that no label and
+/// no reset time is cut short.
+struct BarWidths {
+    static let bar: CGFloat = 70, percent: CGFloat = 32, space: CGFloat = 6, gap: CGFloat = 10
+    static let resetsTitle = "重置时间"
+    var label: CGFloat
+    var resets: CGFloat
+
+    var total: CGFloat { label + Self.space + Self.bar + Self.space + Self.percent + Self.gap + resets }
+
+    init(_ rows: [PanelRow]) {
+        func width(_ texts: [String], _ font: NSFont) -> CGFloat {
+            texts.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
+        }
+        let bars = rows.flatMap(\.bars)
+        label = width(["5 小时"] + bars.map(\.label), .systemFont(ofSize: 9.5)) + 1
+        resets = max(width([Self.resetsTitle], .systemFont(ofSize: 9.5)),
+                     width(bars.map(\.resets), .monospacedDigitSystemFont(ofSize: 10, weight: .regular))) + 1
+    }
+}
+
 private struct TeamRow: View {
     var row: PanelRow
     var busy: Bool
+    var widths: BarWidths
     var tap: () -> Void
     @State private var hover = false
 
@@ -330,14 +371,13 @@ private struct TeamRow: View {
                 Text(row.detail).font(.system(size: 10.5)).foregroundColor(Color(Palette.mute)).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
-            VStack(spacing: 6) {
-                UsedBar(label: "5 小时", used: row.fiveUsed)
-                UsedBar(label: "周", used: row.weekUsed)
+            VStack(spacing: 4) {
+                ForEach(row.bars.indices, id: \.self) { UsedBar(bar: row.bars[$0], widths: widths) }
             }
-            .frame(width: 156)
+            .frame(width: widths.total)
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color(Palette.ink).opacity(hover && clickable ? 0.05 : 0)))
         .contentShape(Rectangle())
         .onHover { hover = $0 }
@@ -346,30 +386,38 @@ private struct TeamRow: View {
     }
 }
 
-/// How much of a limit is used: the bar fills up as it is used.
+/// One limit: its name, a bar that fills up as it is used, the percent used, and when it resets.
 private struct UsedBar: View {
-    var label: String
-    var used: Double?
+    var bar: PanelBar
+    var widths: BarWidths
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(label).font(.system(size: 9.5)).foregroundColor(Color(Palette.mute)).frame(width: 30, alignment: .leading)
+        HStack(spacing: 0) {
+            Text(bar.label).font(.system(size: 9.5)).foregroundColor(Color(Palette.mute))
+                .lineLimit(1)
+                .frame(width: widths.label, alignment: .leading)
+                .padding(.trailing, BarWidths.space)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color(Palette.ink).opacity(0.10))
-                    if let used, used >= 0.5 {
+                    if let used = bar.used, used >= 0.5 {
                         Capsule().fill(Color(Palette.used(used)))
                             .frame(width: max(3, geo.size.width * min(100, used) / 100))
                     }
                 }
             }
-            .frame(height: 3)
-            Text(used.map { "\(Int($0.rounded()))%" } ?? "–")
+            .frame(width: BarWidths.bar, height: 3)
+            Text(bar.used.map { "\(Int($0.rounded()))%" } ?? "–")
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .frame(width: 32, alignment: .trailing)
+                .frame(width: BarWidths.percent + BarWidths.space, alignment: .trailing)
+            Text(bar.resets)
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundColor(Color(Palette.mute))
+                .lineLimit(1)
+                .frame(width: widths.resets + BarWidths.gap, alignment: .trailing)
         }
-        .animation(.easeOut(duration: 0.8), value: used)
-        .help(used.map { "\(label)已用 \(Int($0.rounded()))%" } ?? "\(label)用量未知")
+        .animation(.easeOut(duration: 0.8), value: bar.used)
+        .help(bar.help)
     }
 }
 

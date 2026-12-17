@@ -14,8 +14,11 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   the current pace (one line per change with its time: a free reset that keeps the team, a
   switch and the team it goes to, or a stretch with no team to switch to and when it ends; the
   first three changes are listed and the rest counted), and every team with its role (当前 current, 下一个 next,
-  可用 can be switched to, 等恢复 waiting for a limit to reset), how much of its 5-hour window
-  and week is used, when a team that is waiting comes back, and the core connectors it is
+  可用 can be switched to, 等恢复 waiting for a limit to reset), a bar for each of its limits
+  (the 5-hour window, the week, and the week of a model that has its own, such as Fable) with
+  the percent used and the time that limit resets (`14:05` today, `明天 02:10`, `周五 12:00`;
+  `未开始` for a 5-hour window that starts with the next use; pointing at a bar gives the date
+  and how long until then), when a team that is waiting comes back, and the core connectors it is
   missing (marking the ones the team has not opened to you). The timetable follows the app's
   own rules at the threshold, so the team marked 下一个 is the one it switches to, which can be
   a team that is still waiting now and is back by then. At the bottom are two switches

@@ -58,13 +58,12 @@ final class StatusIconTests: XCTestCase {
         let m = PanelModel()
         PanelFill.fill(m, st, cfg: cfg)
         let atlas = m.rows.first { $0.name == "Atlas Team" }
-        XCTAssertEqual(atlas?.fiveUsed, 62)
-        XCTAssertEqual(atlas?.weekUsed, 35)
+        XCTAssertEqual(atlas?.bars.map(\.used), [62, 35, 30])
         var fresh = st
         fresh.samples = []
         fresh.snap?.usages[0].fiveHour?.resetsAt = nil
         PanelFill.fill(m, fresh, cfg: cfg)
-        XCTAssertEqual(m.subline, "Atlas Team 已用：5 小时 62% · 周 35%")
+        XCTAssertEqual(m.subline, "Atlas Team 已用：5 小时 62% · 周 35% · Fable 周 30%")
     }
 
     /// The title next to the ring is plain text: an arrow for a switch that is due, no emoji.

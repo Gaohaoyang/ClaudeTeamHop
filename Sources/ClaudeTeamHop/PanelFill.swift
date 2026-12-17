@@ -116,8 +116,9 @@ enum PanelFill {
             } else {
                 // Nothing is coming within the day, or there is no speed to go by yet.
                 head = first != nil ? "24 小时内不用切换" : "正在估算用量速度…"
-                let five = cur.fiveHour.map { "5 小时 \(Int(min(100, $0.utilization).rounded()))%" } ?? "5 小时 –"
-                sub = "\(cur.name) 已用：\(five) · 周 \(Int(min(100, cur.weeklyPeak).rounded()))%"
+                func pct(_ v: Double?) -> String { v.map { "\(Int(min(100, $0).rounded()))%" } ?? "–" }
+                sub = "\(cur.name) 已用：5 小时 \(pct(cur.fiveHour?.utilization)) · 周 \(pct(cur.sevenDay?.utilization))"
+                    + (cur.models ?? []).map { " · \($0.name) 周 \(pct($0.utilization))" }.joined()
             }
             if !auto, snap.leaveReason == nil { sub += sub.isEmpty ? "自动切换已关" : " · 自动切换已关" }
         } else if snap != nil {
@@ -235,12 +236,34 @@ enum PanelFill {
             if let mi = snap?.missing[r.orgUuid], !mi.isEmpty { parts.append("缺 " + Snapshot.label(mi, blocked: snap?.blocked[r.orgUuid])) }
             if let p = snap?.pagesLabel(r.orgUuid) { parts.append(p) }
             return PanelRow(org: r.orgUuid, name: r.name, short: shorts[r.orgUuid] ?? r.name, role: r.role,
-                            fiveUsed: r.fiveUsed, weekUsed: r.weekUsed, detail: parts.joined(separator: " · "))
+                            bars: bars(r, now: now), detail: parts.joined(separator: " · "))
         }
         m.busy = s.busy
         m.autoOn = auto
         m.loginOn = s.loginOn
         m.tone = s.busy ? .busy : (cur?.error != nil || snap?.leaveReason != nil || snap.map { $0.current == nil } == true) ? .alert : .normal
+    }
+
+    /// A team's limits as the list draws them: its 5 hours, its week, and the week of each model
+    /// that has one, each with how much is used and when it resets.
+    static func bars(_ r: Runner, now: Date) -> [PanelBar] {
+        func bar(_ label: String, _ what: String, _ used: Double?, _ resetsAt: Date?, notStarted: String? = nil) -> PanelBar {
+            guard let used else { return PanelBar(label: label, used: nil, resets: "", help: "\(what)用量未知") }
+            var help = "\(what)额度已用 \(Int(used.rounded()))%", resets = ""
+            if let resetsAt {
+                resets = Race.resetTime(resetsAt, now: now)
+                help += resetsAt > now ? "，\(Race.clock(resetsAt, now: now)) 重置（还有 \(Race.until(resetsAt.timeIntervalSince(now)))）" : "，已经重置，等下一次刷新"
+            } else if let notStarted, used < 0.5 {
+                resets = "未开始"
+                help += "；\(notStarted)"
+            }
+            return PanelBar(label: label, used: used, resets: resets, help: help)
+        }
+        var out = [bar("5 小时", "5 小时", r.fiveUsed, r.fiveResetsAt, notStarted: "这个 5 小时窗口还没开始，用的时候才开始计时"),
+                   bar("周", "周", r.weekUsed, r.weekResetsAt)]
+        // A team whose usage could not be read has no models either: two empty bars.
+        for m in r.models { out.append(bar(m.name, "\(m.name) 周", m.utilization, m.resetsAt)) }
+        return out
     }
 
     /// How much of a team is used, in percent: the fuller of its 5 hours and its week, where a
@@ -277,8 +300,11 @@ enum PanelDemo {
         let names = ["Atlas", "Borealis", "Cirrus", "Delta", "Ember", "Fjord"]
         var cfg = Config.defaults
         cfg.teams = names.map { Team(name: "\($0) Team", orgUuid: "demo-\($0)", short: $0) }
-        func team(_ n: String, five: Double, week: Double, fable: Double = 0, fiveIn: Double? = nil, weekIn: Double = 4 * 24,
-                  fableIn: Double = 3 * 24, resets: Int = 0) -> OrgUsage {
+        // A model's week resets with its team's week, as claude.ai has it; each team's week
+        // resets on a day of its own.
+        func team(_ n: String, five: Double, week: Double, fable: Double = 0, fiveIn: Double? = nil, weekIn: Double,
+                  resets: Int = 0) -> OrgUsage {
+            let fableIn = weekIn
             let offer = resets > 0 ? ResetOffer(grants: [ResetGrant(id: "g", label: nil, resetsLeft: resets, endsAt: nil, clears: ["five_hour"],
                                                                     givesBackWeekly: false)], usableId: "g", cooldownUntil: nil, weeklyGivenBack: nil) : nil
             return OrgUsage(orgUuid: "demo-\(n)", name: "\(n) Team",
@@ -286,12 +312,12 @@ enum PanelDemo {
                             sevenDay: UsageWindow(utilization: week, resetsAt: now.addingTimeInterval(weekIn * 3600)), error: nil, fetchedAt: now,
                             reset: offer, models: [ModelLimit(name: "Fable", utilization: fable, resetsAt: now.addingTimeInterval(fableIn * 3600))])
         }
-        let usages = [team("Atlas", five: 62, week: 35, fable: 30, fiveIn: 2.2, resets: 1),
-                      team("Borealis", five: 4, week: 22, fable: 18, fiveIn: 4.8),
-                      team("Cirrus", five: 0, week: 41, fable: 40, resets: 1),
-                      team("Delta", five: 0, week: 51, fable: 88, fableIn: 27),
-                      team("Ember", five: 96, week: 60, fable: 52, fiveIn: 1.7),
-                      team("Fjord", five: 12, week: 55, fable: 47, fiveIn: 3.5)]
+        let usages = [team("Atlas", five: 62, week: 35, fable: 30, fiveIn: 2.2, weekIn: 4 * 24 + 7, resets: 1),
+                      team("Borealis", five: 4, week: 22, fable: 18, fiveIn: 4.8, weekIn: 5 * 24 + 12),
+                      team("Cirrus", five: 0, week: 41, fable: 40, weekIn: 2 * 24 + 7, resets: 1),
+                      team("Delta", five: 0, week: 51, fable: 88, weekIn: 27),
+                      team("Ember", five: 96, week: 60, fable: 52, fiveIn: 1.7, weekIn: 6 * 24 + 2),
+                      team("Fjord", five: 12, week: 55, fable: 47, fiveIn: 3.5, weekIn: 3 * 24 + 12)]
         let policy = cfg.policy
         var snap = Snapshot(at: now, current: "demo-Atlas", usages: usages, missing: ["demo-Fjord": ["Google Drive"]], reconnect: [:], blocked: [:],
                             next: nil, leaveReason: nil)
