@@ -60,7 +60,7 @@ final class TimetableTests: XCTestCase {
         XCTAssertEqual(m.steps[1].text, "用免费重置，继续用 Team cur")
         XCTAssertEqual(m.steps[2].text, "切到 Team b")
         XCTAssertEqual(m.steps[2].away, "4 小时后")
-        XCTAssertEqual(m.headline, "1 小时后用免费重置")
+        XCTAssertEqual(m.headline, "预计 1 小时后用免费重置")
         XCTAssertEqual(m.subline, "TC 5 小时到 90% 时先重置，不切 team")
     }
 
@@ -107,7 +107,7 @@ final class TimetableTests: XCTestCase {
         XCTAssertEqual(m.steps[2].text, "切到 Team b")
         XCTAssertEqual(m.steps[2].away, "2 小时后")
         XCTAssertEqual(m.steps[2].why, "Team b 的额度恢复")
-        XCTAssertEqual(m.headline, "1 小时后没有可切换的 team")
+        XCTAssertEqual(m.headline, "预计 1 小时后没有可切换的 team")
         XCTAssertEqual(m.subline, "TC 5 小时到 90% 时要等额度恢复，预计 \(Race.time(now.addingTimeInterval(2 * hour), now: now)) 有 team 可用")
         XCTAssertEqual(m.rows[1].role, .next)
     }
@@ -124,7 +124,7 @@ final class TimetableTests: XCTestCase {
         XCTAssertEqual(m.planEnd, "到 \(Race.time(now.addingTimeInterval(24 * hour), now: now)) 都不用切换")
         XCTAssertEqual(m.planNote, "最近没有用量")
         // The headline's second line does not repeat the speed: it gives the team's usage.
-        XCTAssertEqual(m.headline, "24 小时内不用切换")
+        XCTAssertEqual(m.headline, "预计 24 小时内不用切换")
         XCTAssertEqual(m.subline, "Team cur 已用：5 小时 10% · 周 0% · Fable 周 0%")
     }
 
@@ -146,7 +146,7 @@ final class TimetableTests: XCTestCase {
         XCTAssertEqual(m.steps.count, 2)
         XCTAssertEqual(m.steps[1].kind, .alert)
         XCTAssertEqual(m.steps[1].text, "5 小时到 90%，自动切换已关，不会自动切")
-        XCTAssertEqual(m.headline, "1 小时后到切换阈值")
+        XCTAssertEqual(m.headline, "预计 1 小时后到切换阈值")
     }
 
     func testWithoutASpeedThereIsNoTimetable() {

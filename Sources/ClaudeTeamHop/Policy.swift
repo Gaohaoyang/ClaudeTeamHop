@@ -40,9 +40,9 @@ struct Policy {
 
     /// Why the current team should be left, or nil.
     func leaveReason(_ u: OrgUsage) -> String? {
-        if let w = u.fiveHour, w.utilization >= fiveHourSwitchAt { return "5 小时用量 \(Int(w.utilization.rounded()))%" }
-        if let w = u.sevenDay, w.utilization >= weeklySwitchAt { return "周用量 \(Int(w.utilization.rounded()))%" }
-        if let m = u.modelPeak, m.utilization >= weeklySwitchAt { return "\(m.name) 周用量 \(Int(m.utilization.rounded()))%" }
+        if let w = u.fiveHour, w.utilization >= fiveHourSwitchAt { return L("5 小时用量", "5h usage") + " \(Int(w.utilization.rounded()))%" }
+        if let w = u.sevenDay, w.utilization >= weeklySwitchAt { return L("周用量", "week usage") + " \(Int(w.utilization.rounded()))%" }
+        if let m = u.modelPeak, m.utilization >= weeklySwitchAt { return "\(m.name) " + L("周用量", "week usage") + " \(Int(m.utilization.rounded()))%" }
         return nil
     }
 
@@ -142,7 +142,7 @@ struct Snapshot {
 
     /// "Google Drive（team 未开放）、Hex": marks the ones the user cannot connect themselves.
     static func label(_ missing: [String], blocked: [String]?) -> String {
-        missing.map { (blocked ?? []).contains($0) ? "\($0)（team 未开放）" : $0 }.joined(separator: "、")
+        missing.map { (blocked ?? []).contains($0) ? $0 + L("（team 未开放）", " (not enabled for the team)") : $0 }.joined(separator: L("、", ", "))
     }
 
     /// What the current team's turn at the switch threshold would be: its free reset, or a switch.
@@ -163,18 +163,20 @@ struct Snapshot {
 
     /// "Team B，切过去后马上用掉它的免费重置（…）": what a switch to the fallback does.
     static func fallbackText(_ fb: ResetFallback) -> String {
-        "切到 \(fb.name)，切过去后马上用掉它的免费重置（预计重置后 5 小时 \(Int(fb.fiveHourAfter.rounded()))%、周 \(Int(fb.weeklyAfter.rounded()))%）"
+        L("切到 \(fb.name)，切过去后马上用掉它的免费重置（预计重置后 5 小时 \(Int(fb.fiveHourAfter.rounded()))%、周 \(Int(fb.weeklyAfter.rounded()))%）",
+          "switch to \(fb.name) and use its free reset right away (expected after the reset: 5h \(Int(fb.fiveHourAfter.rounded()))%, week \(Int(fb.weeklyAfter.rounded()))%)")
     }
 
     /// The next pick, or the fallback when there is none.
     var nextText: String {
         if let next { return next.name }
-        return resetFallback.map { "没有直接能切的 team；备选：" + Snapshot.fallbackText($0) } ?? "没有符合条件的 team"
+        return resetFallback.map { L("没有直接能切的 team；备选：", "no team to switch to as it is; fallback: ") + Snapshot.fallbackText($0) }
+            ?? L("没有符合条件的 team", "no team qualifies")
     }
 
     /// "页面 3/5": of the 5 pages in use, 3 already have a copy in this org.
     func pagesLabel(_ org: String) -> String? {
-        pagesInUse > 0 ? "页面 \(pagesHere[org] ?? 0)/\(pagesInUse)" : nil
+        pagesInUse > 0 ? L("页面", "pages") + " \(pagesHere[org] ?? 0)/\(pagesInUse)" : nil
     }
 
     func describe(_ cfg: Config) -> String {

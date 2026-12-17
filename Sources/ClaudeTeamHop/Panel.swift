@@ -98,6 +98,8 @@ struct PanelActions {
     var openLogs: () -> Void = {}
     var openConfig: () -> Void = {}
     var quit: () -> Void = {}
+    /// The panel's language: true for English.
+    var setEnglish: (Bool) -> Void = { _ in }
 }
 
 enum HeaderTone { case normal, busy, alert }
@@ -127,6 +129,8 @@ final class PanelModel: ObservableObject {
     @Published var busy = false
     @Published var autoOn = true
     @Published var loginOn = false
+    /// The panel speaks English (the config's `language` is "en"); otherwise Chinese.
+    @Published var english = false
     /// The header's mark turns clay when something needs attention, slate while switching.
     @Published var tone: HeaderTone = .normal
     /// Whether the panel is open.
@@ -167,6 +171,9 @@ struct PanelView: View {
         .onPreferenceChange(PanelHeight.self) { height = $0 }
     }
 
+    /// The text in the language the panel speaks.
+    private func t(_ zh: String, _ en: String) -> String { model.english ? en : zh }
+
     private var content: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
@@ -175,13 +182,13 @@ struct PanelView: View {
             plan
             Hairline()
             VStack(spacing: 0) {
-                let widths = BarWidths(model.rows)
+                let widths = BarWidths(model.rows, english: model.english)
                 // The two columns of every bar line: how much is used, and when that limit resets.
                 HStack(spacing: 0) {
                     Spacer()
                     HStack(spacing: BarWidths.gap) {
-                        Text("已用额度").frame(maxWidth: .infinity, alignment: .trailing)
-                        Text(BarWidths.resetsTitle).frame(width: widths.resets, alignment: .trailing)
+                        Text(t("已用额度", "Used")).frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(BarWidths.resetsTitle(english: model.english)).frame(width: widths.resets, alignment: .trailing)
                     }
                     .font(.system(size: 9.5))
                     .foregroundColor(Color(Palette.mute))
@@ -190,8 +197,8 @@ struct PanelView: View {
                 .padding(.horizontal, 6)
                 .padding(.top, 2)
                 ForEach(Array(model.rows.enumerated()), id: \.element.id) { i, row in
-                    if i > 0 { Hairline().padding(.leading, 62) }
-                    TeamRow(row: row, busy: model.busy, widths: widths) { model.actions.switchTo(row.name) }
+                    if i > 0 { Hairline().padding(.leading, RoleChip.width(english: model.english) + 18) }
+                    TeamRow(row: row, busy: model.busy, widths: widths, english: model.english) { model.actions.switchTo(row.name) }
                 }
             }
             .padding(.vertical, -6)
@@ -253,9 +260,9 @@ struct PanelView: View {
             }
             Spacer(minLength: 4)
             if b.switchNow {
-                QuietButton(title: "现在就切", filled: true) { model.actions.switchNow() }
+                QuietButton(title: t("现在就切", "Switch now"), filled: true) { model.actions.switchNow() }
             }
-            QuietButton(title: "取消", filled: false) { model.actions.cancelPending() }
+            QuietButton(title: t("取消", "Cancel"), filled: false) { model.actions.cancelPending() }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -268,7 +275,7 @@ struct PanelView: View {
     private var plan: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("接下来 24 小时").font(.system(size: 11.5, weight: .medium))
+                Text(t("接下来 24 小时", "Next 24 hours")).font(.system(size: 11.5, weight: .medium))
                 Spacer(minLength: 8)
                 Text(model.planNote)
                     .font(.system(size: 10).monospacedDigit())
@@ -327,21 +334,26 @@ struct PanelView: View {
     private var commands: some View {
         let a = model.actions
         let tools: [(String, String, () -> Void, Bool, String)] = [
-            ("person.2", "刷新 team", a.refreshTeams, true, "读 Desktop 的 team 菜单，刷新 team 列表"),
-            ("globe", "强切 Chrome", a.forceChrome, true, "强制把 Chrome 扩展切到 Desktop 的 team（重启 Chrome）"),
-            ("waveform.path.ecg", "查看状态", a.status, true, "Desktop、Chrome 扩展和连接的状态"),
-            ("square.and.arrow.down", "一次性准备", a.setup, true, "安装辅助脚本并打开扩展的跟随模式（会重启 Chrome 一次）"),
-            ("doc.text", "日志", a.openLogs, false, "打开日志文件夹"),
-            ("slider.horizontal.3", "编辑配置", a.openConfig, false, "打开配置文件"),
-            ("power", "退出", a.quit, false, "退出 ClaudeTeamHop"),
+            ("person.2", t("刷新 team", "Teams"), a.refreshTeams, true, t("读 Desktop 的 team 菜单，刷新 team 列表", "Read Desktop's team menu and refresh the team list")),
+            ("globe", t("强切 Chrome", "Chrome"), a.forceChrome, true,
+             t("强制把 Chrome 扩展切到 Desktop 的 team（重启 Chrome）", "Force the Chrome extension onto Desktop's team (restarts Chrome)")),
+            ("waveform.path.ecg", t("查看状态", "Status"), a.status, true, t("Desktop、Chrome 扩展和连接的状态", "The state of Desktop, the Chrome extension and their connection")),
+            ("square.and.arrow.down", t("一次性准备", "Setup"), a.setup, true,
+             t("安装辅助脚本并打开扩展的跟随模式（会重启 Chrome 一次）", "Install the helper and turn on the extension's follow mode (restarts Chrome once)")),
+            ("doc.text", t("日志", "Logs"), a.openLogs, false, t("打开日志文件夹", "Open the log folder")),
+            ("slider.horizontal.3", t("编辑配置", "Config"), a.openConfig, false, t("打开配置文件", "Open the config file")),
+            ("power", t("退出", "Quit"), a.quit, false, t("退出 ClaudeTeamHop", "Quit ClaudeTeamHop")),
         ]
         return VStack(spacing: 10) {
             HStack(spacing: 6) {
-                SwitchButton(title: "自动切换", on: model.autoOn, help: "到阈值自动切换", action: a.toggleAuto)
-                SwitchButton(title: "登录时启动", on: model.loginOn, help: "登录这台 Mac 时启动", action: a.toggleLogin)
+                SwitchButton(title: t("自动切换", "Auto-switch"), on: model.autoOn, help: t("到阈值自动切换", "Switch teams by itself at the threshold"),
+                             english: model.english, action: a.toggleAuto)
+                SwitchButton(title: t("登录时启动", "Open at login"), on: model.loginOn, help: t("登录这台 Mac 时启动", "Start when you log in to this Mac"),
+                             english: model.english, action: a.toggleLogin)
                 Spacer(minLength: 8)
-                QuietButton(title: "刷新用量", filled: false, icon: "arrow.clockwise") { a.refresh() }
-                    .help("立即刷新所有 team 的用量")
+                LanguageSwitch(english: model.english, set: a.setEnglish)
+                QuietButton(title: t("刷新用量", "Refresh"), filled: false, icon: "arrow.clockwise") { a.refresh() }
+                    .help(t("立即刷新所有 team 的用量", "Read every team's usage now"))
             }
             HStack(spacing: 0) {
                 ForEach(tools.indices, id: \.self) { i in
@@ -360,13 +372,17 @@ struct PanelView: View {
 /// outline for the next, a faint outline for the ones that can be used, plain gray for the rest.
 private struct RoleChip: View {
     var role: RaceRole
+    var english = false
+
+    /// English words are longer: the chip is wider.
+    static func width(english: Bool) -> CGFloat { english ? 52 : 44 }
 
     var text: String {
         switch role {
-        case .running: return "当前"
-        case .next: return "下一个"
-        case .ready: return "可用"
-        case .bench: return "等恢复"
+        case .running: return english ? "Current" : "当前"
+        case .next: return english ? "Next" : "下一个"
+        case .ready: return english ? "Ready" : "可用"
+        case .bench: return english ? "Waiting" : "等恢复"
         }
     }
 
@@ -377,7 +393,7 @@ private struct RoleChip: View {
             .font(.system(size: 9.5, weight: .medium))
             .tracking(0.3)
             .foregroundColor(Color(role == .running ? Palette.paper : role == .bench ? Palette.mute : Palette.ink))
-            .frame(width: 44, height: 18)
+            .frame(width: Self.width(english: english), height: 18)
             .background(shape.fill(role == .running ? ink : .clear))
             .overlay(shape.strokeBorder(role == .next ? ink.opacity(0.85) : Color(Palette.ink).opacity(role == .ready ? 0.2 : 0), lineWidth: 1))
     }
@@ -387,19 +403,19 @@ private struct RoleChip: View {
 /// no reset time is cut short.
 struct BarWidths {
     static let bar: CGFloat = 70, percent: CGFloat = 32, space: CGFloat = 6, gap: CGFloat = 10
-    static let resetsTitle = "重置时间"
+    static func resetsTitle(english: Bool) -> String { english ? "Resets" : "重置时间" }
     var label: CGFloat
     var resets: CGFloat
 
     var total: CGFloat { label + Self.space + Self.bar + Self.space + Self.percent + Self.gap + resets }
 
-    init(_ rows: [PanelRow]) {
+    init(_ rows: [PanelRow], english: Bool = false) {
         func width(_ texts: [String], _ font: NSFont) -> CGFloat {
             texts.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
         }
         let bars = rows.flatMap(\.bars)
-        label = width(["5 小时"] + bars.map(\.label), .systemFont(ofSize: 9.5)) + 1
-        resets = max(width([Self.resetsTitle], .systemFont(ofSize: 9.5)),
+        label = width([english ? "Week" : "5 小时"] + bars.map(\.label), .systemFont(ofSize: 9.5)) + 1
+        resets = max(width([Self.resetsTitle(english: english)], .systemFont(ofSize: 9.5)),
                      width(bars.map(\.resets), .monospacedDigitSystemFont(ofSize: 10, weight: .regular))) + 1
     }
 }
@@ -408,6 +424,7 @@ private struct TeamRow: View {
     var row: PanelRow
     var busy: Bool
     var widths: BarWidths
+    var english = false
     var tap: () -> Void
     @State private var hover = false
 
@@ -415,7 +432,7 @@ private struct TeamRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            RoleChip(role: row.role)
+            RoleChip(role: row.role, english: english)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.name)
                     .font(.system(size: 12.5, weight: row.role == .running ? .semibold : .medium))
@@ -435,7 +452,7 @@ private struct TeamRow: View {
         .contentShape(Rectangle())
         .onHover { hover = $0 }
         .onTapGesture { if clickable { tap() } }
-        .help(clickable ? "点一下切到 \(row.name)" : row.name)
+        .help(clickable ? (english ? "Click to switch to \(row.name)" : "点一下切到 \(row.name)") : row.name)
     }
 }
 
@@ -544,6 +561,7 @@ private struct SwitchButton: View {
     var title: String
     var on: Bool
     var help: String
+    var english = false
     var action: () -> Void
     @State private var hover = false
 
@@ -567,7 +585,38 @@ private struct SwitchButton: View {
         .buttonStyle(.plain)
         .onHover { hover = $0 }
         .animation(.easeOut(duration: 0.15), value: on)
-        .help(help + (on ? "（现在：开，点一下关掉）" : "（现在：关，点一下打开）"))
+        .help(help + (english ? (on ? " (now on; click to turn off)" : " (now off; click to turn on)")
+                              : (on ? "（现在：开，点一下关掉）" : "（现在：关，点一下打开）")))
+    }
+}
+
+/// The panel's language: 中 or EN, the one in use filled with ink.
+private struct LanguageSwitch: View {
+    var english: Bool
+    var set: (Bool) -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 5)
+        HStack(spacing: 0) {
+            part("中", on: !english) { set(false) }
+            part("EN", on: english) { set(true) }
+        }
+        .padding(2)
+        .overlay(shape.strokeBorder(Color(Palette.ink).opacity(0.22), lineWidth: 1))
+        .help(english ? "Panel language: English (点「中」换成中文)" : "面板语言：中文（click EN for English）")
+    }
+
+    private func part(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(Color(on ? Palette.paper : Palette.mute))
+                .frame(width: 24, height: 18)
+                .background(RoundedRectangle(cornerRadius: 3.5).fill(on ? Color(Palette.ink) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(.easeOut(duration: 0.15), value: on)
     }
 }
 

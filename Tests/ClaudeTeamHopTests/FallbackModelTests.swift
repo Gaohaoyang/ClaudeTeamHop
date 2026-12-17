@@ -137,7 +137,7 @@ final class FallbackModelTests: XCTestCase {
     /// The headline says it too when running out of Fable is the next thing coming.
     func testTheHeadlineSaysHowLongTheOtherModelLasts() {
         let m = filled([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)])
-        XCTAssertEqual(m.headline, "1 小时后没有可切换的 team")
+        XCTAssertEqual(m.headline, "预计 1 小时后没有可切换的 team")
         XCTAssertTrue(m.subline.hasSuffix("；改用 Opus 5.5 能撑到 \(at(4 * hour))"), m.subline)
     }
 

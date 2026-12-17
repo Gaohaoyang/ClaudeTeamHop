@@ -79,6 +79,11 @@ struct Config: Codable {
     /// team; the panel says how long it lasts (default "Opus 5.5"). Only a name to show: the app
     /// does not change models.
     var fallbackModel: String?
+    /// The language of the panel and the menu bar title: "zh" (default) or "en". The panel's
+    /// 中 / EN switch sets it.
+    var language: String?
+
+    var english: Bool { language == "en" }
 
     var policy: Policy {
         Policy(fiveHourSwitchAt: fiveHourSwitchAt ?? 90, weeklySwitchAt: weeklySwitchAt ?? 95,

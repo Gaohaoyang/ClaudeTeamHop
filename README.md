@@ -38,6 +38,12 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   `要用 Opus 5.5 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`). The app does not change models, nor switch teams
   for the other model: that is done by hand in Desktop and in the panel. Set `fallbackModel` in
   the config to name another model.
+- The panel and the menu bar title speak Chinese or English: the 中 / EN switch next to the
+  refresh button sets `language` in the config (`zh`, the default, or `en`). Logs,
+  notifications and the command line stay in Chinese, and so do the progress lines of a
+  switch and its detailed report (the English status line says how it ended). Times the
+  forecast expects say so (`预计 13 分后切换`, "Expected switch in 13m"); a countdown that is
+  announced does not.
 - Switches Claude Desktop through its own account menu (no restart), confirming Desktop's
   "Switch organization" prompt, then moves Claude in Chrome to the same team (it follows
   claude.ai in the same Chrome profile).

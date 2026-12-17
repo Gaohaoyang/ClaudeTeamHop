@@ -110,7 +110,7 @@ enum Race {
         return sorted.map { u in
             var r = Runner(orgUuid: u.orgUuid, name: u.name, role: .bench, freeResets: u.reset?.left ?? 0)
             if u.error != nil {
-                r.why = "读不到用量"
+                r.why = Race.unreadable
                 r.role = u.orgUuid == snap.current ? .running : .bench
                 return r
             }
@@ -133,10 +133,10 @@ enum Race {
     /// The limits that keep a team from being switched to, with their reset times.
     private static func holds(_ u: OrgUsage, policy: Policy) -> [(text: String, resetsAt: Date?)] {
         var out: [(String, Date?)] = []
-        if let w = u.fiveHour, w.utilization >= policy.targetFiveHourMax { out.append(("5 小时 \(Int(w.utilization.rounded()))%", w.resetsAt)) }
-        if let w = u.sevenDay, w.utilization >= policy.targetWeeklyMax { out.append(("周 \(Int(w.utilization.rounded()))%", w.resetsAt)) }
+        if let w = u.fiveHour, w.utilization >= policy.targetFiveHourMax { out.append((L("5 小时", "5h") + " \(Int(w.utilization.rounded()))%", w.resetsAt)) }
+        if let w = u.sevenDay, w.utilization >= policy.targetWeeklyMax { out.append((L("周", "week") + " \(Int(w.utilization.rounded()))%", w.resetsAt)) }
         for m in u.models ?? [] where m.utilization >= policy.targetWeeklyMax {
-            out.append(("\(m.name) 周 \(Int(m.utilization.rounded()))%", m.resetsAt))
+            out.append(("\(m.name) " + L("周", "week") + " \(Int(m.utilization.rounded()))%", m.resetsAt))
         }
         return out
     }
@@ -156,50 +156,58 @@ enum Race {
 
     // MARK: time
 
-    /// "2 天 1 小时", "3 小时 57 分", "29 分".
+    /// What a team whose usage could not be read is waiting for.
+    static var unreadable: String { L("读不到用量", "usage unreadable") }
+
+    /// "2 天 1 小时", "3 小时 57 分", "29 分" ("2d 1h", "3h 57m", "29m" in English).
     static func until(_ seconds: TimeInterval) -> String {
         let s = Int(seconds)
-        if s < 60 { return "不到 1 分" }
-        if s < 3600 { return "\(s / 60) 分" }
+        if s < 60 { return L("不到 1 分", "<1m") }
+        if s < 3600 { return L("\(s / 60) 分", "\(s / 60)m") }
         if s < 86400 {
             let m = (s % 3600) / 60
-            return "\(s / 3600) 小时" + (m > 0 ? " \(m) 分" : "")
+            return L("\(s / 3600) 小时" + (m > 0 ? " \(m) 分" : ""), "\(s / 3600)h" + (m > 0 ? " \(m)m" : ""))
         }
         let h = (s % 86400) / 3600
-        return "\(s / 86400) 天" + (h > 0 ? " \(h) 小时" : "")
+        return L("\(s / 86400) 天" + (h > 0 ? " \(h) 小时" : ""), "\(s / 86400)d" + (h > 0 ? " \(h)h" : ""))
     }
 
-    /// "今天 14:05", "明天 02:10", "12月19日 09:00".
+    /// "13 分后" ("in 13m"): how far off a time is.
+    static func away(_ seconds: TimeInterval) -> String { L("\(until(seconds))后", "in \(until(seconds))") }
+
+    /// "今天 14:05", "明天 02:10", "12月19日 09:00" ("today 14:05", "tomorrow 02:10", "Dec 19 09:00").
     static func clock(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
         let f = DateFormatter()
         f.calendar = calendar
         f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "HH:mm"
         let hm = f.string(from: date)
-        if calendar.isDate(date, inSameDayAs: now) { return "今天 \(hm)" }
-        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) { return "明天 \(hm)" }
-        f.dateFormat = "M月d日 HH:mm"
+        if calendar.isDate(date, inSameDayAs: now) { return L("今天", "today") + " \(hm)" }
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: now), calendar.isDate(date, inSameDayAs: tomorrow) { return L("明天", "tomorrow") + " \(hm)" }
+        f.dateFormat = L("M月d日 HH:mm", "MMM d HH:mm")
         return f.string(from: date)
     }
 
     /// "14:05", "明天 02:10", "12月19日 09:00": the time of day, with the day when it is not today.
     static func time(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        let text = clock(date, now: now, calendar: calendar)
-        return text.hasPrefix("今天 ") ? String(text.dropFirst(3)) : text
+        let text = clock(date, now: now, calendar: calendar), today = L("今天", "today") + " "
+        return text.hasPrefix(today) ? String(text.dropFirst(today.count)) : text
     }
 
     /// When a limit resets, as short as it can be said: "14:05" today, "明天 02:10", "周五 12:00"
     /// in the days after, the date from a week on (the weekday alone would read as today), and
     /// "已重置" for a time that has passed (the reading is from before the reset).
     static func resetTime(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
-        guard date > now else { return "已重置" }
+        guard date > now else { return L("已重置", "reset") }
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
         guard (2...6).contains(days) else { return time(date, now: now, calendar: calendar) }
         let f = DateFormatter()
         f.calendar = calendar
         f.timeZone = calendar.timeZone
         f.dateFormat = "HH:mm"
-        let weekday = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][calendar.component(.weekday, from: date) - 1]
+        let names = Lang.en && Thread.isMainThread ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] : ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        let weekday = names[calendar.component(.weekday, from: date) - 1]
         return "\(weekday) \(f.string(from: date))"
     }
 
@@ -370,16 +378,16 @@ enum Race {
 
     /// The limit at the switch threshold, as the forecast words it ("5 小时到 90%").
     private static func leaves(_ u: OrgUsage, policy: Policy) -> String? {
-        if let w = u.fiveHour, w.utilization >= policy.fiveHourSwitchAt { return "5 小时到 \(Int(policy.fiveHourSwitchAt))%" }
-        if let w = u.sevenDay, w.utilization >= policy.weeklySwitchAt { return "周到 \(Int(policy.weeklySwitchAt))%" }
-        if let m = u.modelPeak, m.utilization >= policy.weeklySwitchAt { return "\(m.name) 周到 \(Int(policy.weeklySwitchAt))%" }
+        if let w = u.fiveHour, w.utilization >= policy.fiveHourSwitchAt { return L("5 小时到", "5h at") + " \(Int(policy.fiveHourSwitchAt))%" }
+        if let w = u.sevenDay, w.utilization >= policy.weeklySwitchAt { return L("周到", "week at") + " \(Int(policy.weeklySwitchAt))%" }
+        if let m = u.modelPeak, m.utilization >= policy.weeklySwitchAt { return "\(m.name) " + L("周到", "week at") + " \(Int(policy.weeklySwitchAt))%" }
         return nil
     }
 
     /// The same for a model that only the shared limits hold.
     private static func leavesShared(_ u: OrgUsage, policy: Policy) -> String? {
-        if let w = u.fiveHour, w.utilization >= policy.fiveHourSwitchAt { return "5 小时到 \(Int(policy.fiveHourSwitchAt))%" }
-        if let w = u.sevenDay, w.utilization >= policy.weeklySwitchAt { return "周到 \(Int(policy.weeklySwitchAt))%" }
+        if let w = u.fiveHour, w.utilization >= policy.fiveHourSwitchAt { return L("5 小时到", "5h at") + " \(Int(policy.fiveHourSwitchAt))%" }
+        if let w = u.sevenDay, w.utilization >= policy.weeklySwitchAt { return L("周到", "week at") + " \(Int(policy.weeklySwitchAt))%" }
         return nil
     }
 }

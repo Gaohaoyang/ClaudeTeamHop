@@ -18,7 +18,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var handoffOrg: String?
     static let samplesFile = Paths.supportDir.appendingPathComponent("usage-samples.json")
     private var busy = false
-    private var lastStatus = ""
+    /// The last thing done, as the panel's status line says it.
+    private var lastStatus: Words = ""
     private var snapshot: Snapshot?
     private var refreshing = false
     /// An automatic switch that is due: first a notice that can be cancelled, then, while
@@ -139,13 +140,13 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.busy = false
                 switch result {
                 case .done(let text):
-                    self.lastStatus = "Chrome：\(text)"
+                    self.lastStatus = Words("Chrome：\(text)", "Chrome followed Desktop to its team")
                     notify("ClaudeTeamHop · Chrome 跟过来了", String(text.prefix(220)))
                 case .failed(let why):
                     self.followTries += 1
                     if self.followTries > Self.followRetry.count {
                         Switcher.giveUpChromeFollow(why)
-                        self.lastStatus = "Chrome 扩展没跟到 Desktop 的 team：\(why)"
+                        self.lastStatus = Words("Chrome 扩展没跟到 Desktop 的 team：\(why)", "The Chrome extension did not follow Desktop's team (the log says why)")
                         notify("ClaudeTeamHop · Chrome 没跟过来", "\(why)。可以在菜单里点「强制把 Chrome 扩展切到 Desktop 的 team」。")
                     } else {
                         let delay = Self.followRetry[self.followTries - 1]
@@ -289,11 +290,13 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 // Cancelled or replaced while this check ran.
                 guard var p = self.pending, p.id == p0 else { return }
                 if let org = now.org, let from = p.from, org != from {
-                    self.dropPending("Desktop 已经不在 \(cfg.name(of: from)) 了，这次自动切换取消")
+                    self.dropPending(Words("Desktop 已经不在 \(cfg.name(of: from)) 了，这次自动切换取消",
+                                           "Desktop is no longer on \(cfg.name(of: from)): this automatic switch is called off"))
                     return
                 }
                 if let u = usage, cfg.policy.leaveReason(u) == nil {
-                    self.dropPending("\(u.name) 的用量回到阈值以下了，这次自动切换取消")
+                    self.dropPending(Words("\(u.name) 的用量回到阈值以下了，这次自动切换取消",
+                                           "\(u.name)'s usage is back under the threshold: this automatic switch is called off"))
                     return
                 }
                 let waited = p.waitingSince.map { Date().timeIntervalSince($0) } ?? 0
@@ -353,7 +356,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.busy = false
                 self.resetting = false
                 self.step = nil
-                self.lastStatus = report.text
+                self.lastStatus = Words(report.text, Self.english(report, team: p.team.name))
                 // Whatever came of it, this team's reset is not tried again for a while: if the
                 // usage is still over the threshold, the next look switches team.
                 if report.outcome != .notNeeded, let from = p.from { self.resetHold[from] = Date().addingTimeInterval(30 * 60) }
@@ -381,12 +384,23 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// What came of a free reset, in English for the panel (the report itself is the log's line).
+    static func english(_ report: Reset.Report, team: String) -> String {
+        switch report.outcome {
+        case .done:
+            return "✓ \(team)'s free reset was used" + (report.after?.fiveHour.map { ": 5h now \(Int($0.utilization.rounded()))%" } ?? "")
+        case .notNeeded: return "Free reset called off: Desktop is no longer on \(team)"
+        case .notUsed, .failed: return "\(team)'s free reset did not go through (the log says why); a switch comes next as usual"
+        case .rehearsed: return "Rehearsal: no reset button was pressed"
+        }
+    }
+
     /// Ends a pending switch that no longer applies (no snooze: the next poll may start another).
-    private func dropPending(_ status: String) {
+    private func dropPending(_ status: Words) {
         pendingTimer?.invalidate()
         pending = nil
         lastStatus = status
-        Log.info(status)
+        Log.info(status.zh)
         updateTitle()
     }
 
@@ -395,8 +409,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let wasReset = pending?.reset != nil
         pending = nil
         snoozeUntil = Date().addingTimeInterval(30 * 60)
-        lastStatus = wasReset ? "已取消这次免费重置，30 分钟内不再自动重置或切换" : "已取消自动切换，30 分钟内不再自动切"
-        Log.info(lastStatus)
+        lastStatus = wasReset ? Words("已取消这次免费重置，30 分钟内不再自动重置或切换", "Free reset cancelled: no automatic reset or switch for 30 minutes")
+                              : Words("已取消自动切换，30 分钟内不再自动切", "Automatic switch cancelled: none for 30 minutes")
+        Log.info(lastStatus.zh)
         updateTitle()
     }
 
@@ -410,8 +425,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func doSwitch(_ team: Team, label: String, trigger: String, resetThere: Bool = false) {
         if Reset.rehearsal {
-            lastStatus = "演练，没有真的切 team：本来会切到 \(team.name)（\(trigger)）"
-            Log.info(lastStatus)
+            lastStatus = Words("演练，没有真的切 team：本来会切到 \(team.name)（\(trigger)）", "Rehearsal, no team was switched: it would have switched to \(team.name)")
+            Log.info(lastStatus.zh)
             return
         }
         let cfg = Config.load()
@@ -428,9 +443,12 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if r.desktopOk && !r.chromeOk, let uuid = r.toOrg, r.chrome.contains("没跟上") || r.chrome.contains("没切成") {
                 Log.info("扩展没跟上，重启 Chrome 强制切换")
                 let ok = Chrome.forceOrg(uuid, cfg: cfg) && Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 60)
-                return r.summary + (ok ? "｜重启 Chrome 后扩展已切好" : "｜重启 Chrome 后扩展仍未切好")
+                return Words(r.summary + (ok ? "｜重启 Chrome 后扩展已切好" : "｜重启 Chrome 后扩展仍未切好"),
+                             ok ? "Switched to \(team.name) (Chrome restarted to follow)" : "Desktop is on \(team.name); Chrome did not follow even after a restart (the log says why)")
             }
-            return r.summary
+            return Words(r.summary, r.desktopOk && r.chromeOk ? "Switched to \(team.name)"
+                         : r.desktopOk ? "Desktop is on \(team.name); Chrome has not followed yet (the log says why)"
+                         : "The switch to \(team.name) did not finish (the log says why)")
         }
     }
 
@@ -451,6 +469,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         a.openLogs = { [weak self] in self?.closePanel(); self?.openLogs() }
         a.openConfig = { [weak self] in self?.closePanel(); self?.openConfig() }
         a.quit = { [weak self] in self?.quit() }
+        a.setEnglish = { [weak self] on in self?.setEnglish(on) }
         panel.actions = a
         let host = NSHostingController(rootView: PanelView(model: panel))
         host.sizingOptions = .preferredContentSize
@@ -547,18 +566,22 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         return Race.keep(s, now: Date())
     }
 
-    private func confirm(_ title: String, _ text: String, ok: String = "继续") -> Bool {
+    /// Text for the dialogs the panel opens, in the panel's language.
+    private func say(_ zh: String, _ en: String) -> String { Config.load().english ? en : zh }
+
+    private func confirm(_ title: String, _ text: String, ok: String? = nil) -> Bool {
         closePanel()
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = title
         a.informativeText = text
-        a.addButton(withTitle: ok)
-        a.addButton(withTitle: "取消")
+        a.addButton(withTitle: ok ?? say("继续", "Continue"))
+        a.addButton(withTitle: say("取消", "Cancel"))
         return a.runModal() == .alertFirstButtonReturn
     }
 
-    private func background(_ label: String, _ work: @escaping () -> String) {
+    /// Runs `work` off the main thread; what it returns is the status line (and, in Chinese, a notification).
+    private func background(_ label: String, _ work: @escaping () -> Words) {
         busy = true
         updateTitle()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -569,7 +592,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.step = nil
                 self.lastStatus = result
                 self.updateTitle()
-                notify("ClaudeTeamHop · \(label)", String(result.prefix(220)))
+                notify("ClaudeTeamHop · \(label)", String(result.zh.prefix(220)))
                 self.refresh()
                 self.armFollow()
             }
@@ -583,12 +606,15 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard !busy, let team = cfg.teams.first(where: { $0.name == name }) else { return }
         guard AX.trusted else {
             AX.promptForTrust()
-            _ = confirm("需要辅助功能权限", "请在 系统设置 → 隐私与安全性 → 辅助功能 里打开 ClaudeTeamHop，然后再点一次。", ok: "好")
+            _ = confirm(say("需要辅助功能权限", "Accessibility permission needed"),
+                        say("请在 系统设置 → 隐私与安全性 → 辅助功能 里打开 ClaudeTeamHop，然后再点一次。",
+                            "Turn on ClaudeTeamHop in System Settings → Privacy & Security → Accessibility, then click again."), ok: say("好", "OK"))
             return
         }
-        guard confirm("切到 \(team.name)？",
-                      "Desktop 里正在跑的本地会话会被中断，切完后 ClaudeTeamHop 会自动让它们继续，并检查 artifact 和 connector。\nChrome 里会短暂打开一个 claude.ai 窗口让扩展跟上，完成后自动关闭。",
-                      ok: "切换") else { return }
+        guard confirm(say("切到 \(team.name)？", "Switch to \(team.name)?"),
+                      say("Desktop 里正在跑的本地会话会被中断，切完后 ClaudeTeamHop 会自动让它们继续，并检查 artifact 和 connector。\nChrome 里会短暂打开一个 claude.ai 窗口让扩展跟上，完成后自动关闭。",
+                          "Local sessions running in Desktop are interrupted; after the switch ClaudeTeamHop has them go on, and checks artifacts and connectors.\nChrome briefly opens a claude.ai window so that the extension follows, and closes it when done."),
+                      ok: say("切换", "Switch")) else { return }
         pendingTimer?.invalidate()
         pending = nil
         doSwitch(team, label: "切换", trigger: "手动：在菜单里点的")
@@ -599,38 +625,53 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         cfg.autoSwitch = !(cfg.autoSwitch ?? true)
         cfg.save()
         if cfg.autoSwitch == false { pendingTimer?.invalidate(); pending = nil }
-        lastStatus = cfg.autoSwitch == true ? "自动切换已打开" : "自动切换已关闭"
+        lastStatus = cfg.autoSwitch == true ? Words("自动切换已打开", "Automatic switching is on") : Words("自动切换已关闭", "Automatic switching is off")
         updateTitle()
         if cfg.autoSwitch == true { evaluate(cfg) }
     }
 
     @objc private func refreshNow() { refresh() }
 
+    /// The panel's 中 / EN switch: the panel and the menu bar title change at once.
+    private func setEnglish(_ on: Bool) {
+        var cfg = Config.load()
+        guard cfg.english != on else { return }
+        cfg.language = on ? "en" : "zh"
+        cfg.save()
+        updateTitle()
+    }
+
     @objc private func refreshTeams() {
         background("刷新 team") {
             var cfg = Config.load()
-            guard let names = Switcher.discoverTeams(&cfg) else { return "读不到 Desktop 的 team 菜单" }
-            return "共 \(cfg.teams.count) 个：\(cfg.names.joined(separator: "、"))（读到 \(names.count) 个）"
+            guard let names = Switcher.discoverTeams(&cfg) else { return Words("读不到 Desktop 的 team 菜单", "Can't read Desktop's team menu") }
+            return Words("共 \(cfg.teams.count) 个：\(cfg.names.joined(separator: "、"))（读到 \(names.count) 个）",
+                         "\(cfg.teams.count) teams: \(cfg.names.joined(separator: ", ")) (\(names.count) read)")
         }
     }
 
     @objc private func showStatus() {
         background("状态") {
             var cfg = Config.load()
-            return Switcher.status(cfg) + "\n" + Snapshot.take(&cfg).describe(cfg)
+            // A report of everything, as the command line prints it: in Chinese only.
+            let text = Switcher.status(cfg) + "\n" + Snapshot.take(&cfg).describe(cfg)
+            return Words(text, text)
         }
     }
 
     @objc private func setupClicked() {
         let cfg = Config.load()
         if !AX.trusted { AX.promptForTrust() }
-        guard confirm("一次性准备", "会做三件事：\n1. 检查辅助功能权限\n2. 安装读写扩展存储的小脚本\n3. 退出并重开 Chrome 一次（自动恢复标签页），打开扩展的「跟随 claude.ai」模式。\n\n请先保存 Chrome 里没提交的表单。") else { return }
+        guard confirm(say("一次性准备", "One-time setup"),
+                      say("会做三件事：\n1. 检查辅助功能权限\n2. 安装读写扩展存储的小脚本\n3. 退出并重开 Chrome 一次（自动恢复标签页），打开扩展的「跟随 claude.ai」模式。\n\n请先保存 Chrome 里没提交的表单。",
+                          "Three things:\n1. Check the accessibility permission\n2. Install the small helper that reads and writes the extension's storage\n3. Quit and reopen Chrome once (tabs come back) to turn on the extension's \"follow claude.ai\" mode.\n\nSave any unsent forms in Chrome first.")) else { return }
         background("一次性准备") {
-            guard Helper.install(cfg) else { return "辅助脚本安装失败，看日志" }
-            if Chrome.extensionState(cfg)?.followEnabled == true { return "已经准备好了" }
+            guard Helper.install(cfg) else { return Words("辅助脚本安装失败，看日志", "The helper did not install (the log says why)") }
+            if Chrome.extensionState(cfg)?.followEnabled == true { return Words("已经准备好了", "Already set up") }
             let ok = Chrome.enableFollow(cfg)
             Thread.sleep(forTimeInterval: 6)
-            return ok && Chrome.extensionState(cfg)?.followEnabled == true ? "准备完成：扩展跟随已开启" : "准备未完成，看日志"
+            return ok && Chrome.extensionState(cfg)?.followEnabled == true ? Words("准备完成：扩展跟随已开启", "Setup done: the extension follows claude.ai")
+                                                                           : Words("准备未完成，看日志", "Setup did not finish (the log says why)")
         }
     }
 
@@ -638,10 +679,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let cfg = Config.load()
         guard let uuid = DesktopLog.currentOrg() else { return }
         let team = cfg.name(of: uuid)
-        guard confirm("重启 Chrome？", "会退出并重开 Chrome（恢复标签页），把扩展切到 \(team)。") else { return }
+        guard confirm(say("重启 Chrome？", "Restart Chrome?"),
+                      say("会退出并重开 Chrome（恢复标签页），把扩展切到 \(team)。", "Chrome quits and reopens (tabs come back) with the extension on \(team).")) else { return }
         background("强制切 Chrome") {
             let ok = Chrome.forceOrg(uuid, cfg: cfg) && Chrome.waitForExtension(org: uuid, cfg: cfg, timeout: 60)
-            return ok ? "扩展已切到 \(team)" : "扩展仍未切到 \(team)，看日志"
+            return ok ? Words("扩展已切到 \(team)", "The extension is on \(team)") : Words("扩展仍未切到 \(team)，看日志", "The extension is still not on \(team) (the log says why)")
         }
     }
 
