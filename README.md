@@ -31,12 +31,15 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 
   ![The panel, with made-up teams](docs/panel.png)
 - Fable has a week of its own, apart from the 5 hours and the whole week that every model
-  shares. When the timetable comes to a time with no team left for Fable, the panel says what
-  another model (Opus 5.5) would add: until when it lasts at the current pace, using Fable
-  first and the other model only while no team has Fable, and every stretch that needs the other
-  model with the teams it runs on (e.g. `Fable 用完时改用 Opus 5.5：能撑到 19:55，还有 19 小时` and
-  `要用 Opus 5.5 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`). Set `fallbackModel` in
-  the config to name another model.
+  shares. With automatic switching on, the timetable counts in what the app does once no team
+  has Fable left: it goes on with another model (Opus 5.5), switching between the teams whose 5
+  hours and week have room (`切到 Team B，继续用 Opus 5.5`) and back to Fable where its week
+  resets (`Team A 的 Fable 恢复，换回 Fable`). "No team to switch to" shows only when no team has
+  room for Opus either. Below it the panel says until when that lasts at the current pace and
+  lists every stretch on the other model with its teams (e.g. `Fable 用完时改用 Opus 5.5：能撑到
+  19:55，还有 19 小时` and `要用 Opus 5.5 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`).
+  Set `fallbackModel` in the config to name another model. `claudeteamhop forecast` prints the
+  legs of the forecast, with Fable alone and with the other model.
 - Once no team has room for Fable (none can be switched to, not even through a free reset),
   automatic switching goes on with Opus 5.5:
   - While the team in use still has room in its 5 hours and its whole week, it stays. Sessions
@@ -47,7 +50,15 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
     switch cut off, or that a limit stopped, are moved to Opus 5.5 if they are on Fable or Fable
     stopped them, and then continued.
   - A later switch to a team with Fable left moves those sessions back to the model they were
-    on, idle ones too. A session put on another model by hand since is left alone.
+    on, idle ones too. So does Fable's week resetting on the team in use (under 85% there
+    again), with no switch: idle sessions only, and only after a minute with no key press or
+    mouse move, since Desktop's window comes forward for it.
+  - Only sessions this app moved are moved back (it keeps them in `moved-models.json`). A
+    session you put on Opus 5.5 yourself is never touched, and one you put on another model
+    by hand after the app moved it is dropped from the list.
+  - While Desktop runs on Opus 5.5 because Fable is used up on the team in use, the menu bar
+    shows that team's 5 hours or whole week, whichever reaches its switch threshold first at
+    the current pace, not Fable's 100%. The tooltip says which.
 
   A model is changed the way a person changes it: the app types `/model claude-opus-5-5` into
   the session's prompt box (the id comes from `fallbackModel`) and waits for Desktop's log to show

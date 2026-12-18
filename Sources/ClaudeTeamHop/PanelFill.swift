@@ -59,17 +59,35 @@ enum PanelFill {
         // Why the team in use is to be left, worded in the panel's language (the snapshot's was
         // worded when it was read).
         let leaveReason = snap?.leaveReason.map { r in cur.flatMap { policy.leaveReason($0) } ?? r }
-        let forecast: Forecast? = {
+        // The models with a week of their own (Fable), and the other model that goes on once no
+        // team has room for them (Opus 5.5).
+        let other = cfg.fallbackModel ?? "Opus 5.5"
+        var limited: [String] = []
+        for u in snap?.usages ?? [] where u.error == nil {
+            for m in u.models ?? [] where !limited.contains(m.name) { limited.append(m.name) }
+        }
+        // With the first model alone.
+        let firstOnly: Forecast? = {
             guard let snap, let current = snap.current, let rate, cur?.error == nil else { return nil }
             return Race.forecast(snap.usages, current: current, rate: rate, policy: policy, missing: snap.missing, pagesHere: snap.pagesHere,
                                  useFreeReset: cfg.useFreeReset ?? true, now: now, horizon: horizon)
         }()
+        // The timetable: what the app does. With automatic switching on it goes on with the other
+        // model once no team has room for the first one (12-17), so that is counted in.
+        let withOther = auto && !limited.isEmpty
+        let forecast: Forecast? = {
+            guard withOther, let snap, let current = snap.current, let rate, let cur, cur.error == nil else { return firstOnly }
+            return Race.forecast(snap.usages, current: current, rate: rate, policy: policy, missing: snap.missing, pagesHere: snap.pagesHere,
+                                 useFreeReset: cfg.useFreeReset ?? true, other: Race.sharedRate(rate, cur), now: now, horizon: horizon)
+        }()
+        // On the other model already: Fable's week is used up on the team in use.
+        let nowOther = withOther && (cur.map { onOther($0, policy: policy) } ?? false)
         let first = forecast?.legs.first
         let second = forecast?.legs.dropFirst().first
         // The team the timetable switches to first. The list marks it as the next one; with a
         // switch due or the threshold reached, the next one is the app's pick of the moment.
         let taker: Leg? = auto && s.pending == nil && !s.busy && snap?.leaveReason == nil
-            ? forecast?.legs.dropFirst().first { $0.how == .switched || $0.how == .switchedAndReset } : nil
+            ? forecast?.legs.dropFirst().first { $0.how == .switched || $0.how == .switchedAndReset || ($0.how == .other && $0.org != cur?.orgUuid) } : nil
         let lineup = snap.map { Race.lineup($0, policy: policy, order: cfg.teams.compactMap(\.orgUuid), now: now, next: taker?.org) } ?? []
         func time(_ d: Date) -> String { Race.time(d, now: now) }
         func away(_ d: Date) -> String { Race.away(d.timeIntervalSince(now)) }
@@ -77,21 +95,12 @@ enum PanelFill {
 
         // Once no team is left for a model with a week of its own (Fable): another model, which
         // only the shared limits hold, and how long it lasts at this pace.
-        let other = cfg.fallbackModel ?? "Opus 5.5"
-        var limited: [String] = []
-        for u in snap?.usages ?? [] where u.error == nil {
-            for m in u.models ?? [] where !limited.contains(m.name) { limited.append(m.name) }
-        }
         let down: Downgrade? = {
-            guard auto, !limited.isEmpty, forecast?.runsOutAt != nil, let rate, let cur, let snap, let current = snap.current else { return nil }
+            guard withOther, firstOnly?.runsOutAt != nil, let rate, let cur, let snap, let current = snap.current else { return nil }
             return Race.downgrade(snap.usages, current: current, rate: rate, other: Race.sharedRate(rate, cur), policy: policy,
                                   missing: snap.missing, pagesHere: snap.pagesHere, useFreeReset: cfg.useFreeReset ?? true,
                                   now: now, horizon: horizon)
         }()
-        // Automatic switching goes on with the other model there: whether it is in use at `t`.
-        func onOther(_ t: Date) -> Bool {
-            down?.stretches.contains { $0.start <= t.addingTimeInterval(60) && t < $0.end } ?? false
-        }
         let fableName = limited.joined(separator: L("、", " and "))
         // For the headline: "；改用 Opus 5.5 能撑到 19:55".
         let downShort: String = {
@@ -135,7 +144,9 @@ enum PanelFill {
                 head = L("读不到 \(cur.name) 的用量", "Can't read \(cur.name)'s usage")
                 sub = e
             } else if let reason = leaveReason, auto, let step = snap.otherStep(policy) {
-                head = L("没有别的 team 能用 \(fableName)，接下来改用 \(other)", "No other team has \(fableName) left: on to \(other) next")
+                head = (cur.modelPeak?.utilization ?? 0) >= 100
+                    ? L("没有 team 能用 \(fableName)，现在用 \(other)", "No team has \(fableName) left: on \(other) now")
+                    : L("没有别的 team 能用 \(fableName)，接下来改用 \(other)", "No other team has \(fableName) left: on to \(other) next")
                 switch step {
                 case .stay:
                     sub = L("\(reason)；不切 team，被 \(fableName) 挡住的会话换成 \(other) 后继续", "\(reason); no switch, sessions \(fableName) stopped move to \(other) and go on")
@@ -153,8 +164,10 @@ enum PanelFill {
                     sub = "\(who) \(why)"
                 } else if let second {
                     switch second.how {
-                    case .stuck where onOther(second.start):
-                        head = L("预计 \(away(first.end)) \(fableName) 用完，改用 \(other)", "\(fableName) expected to run out \(away(first.end)): on to \(other)")
+                    case .other:
+                        head = second.org == cur.orgUuid
+                            ? L("预计 \(away(first.end)) \(fableName) 用完，改用 \(other)", "\(fableName) expected to run out \(away(first.end)): on to \(other)")
+                            : L("预计 \(away(first.end))切到 \(short(second.org))，改用 \(other)", "Expected switch to \(short(second.org)) \(away(first.end)), moving to \(other)")
                         sub = L("\(who) \(why) 时没有能用 \(fableName) 的 team", "\(who) \(why) with no team left for \(fableName)") + downShort
                     case .stuck:
                         head = L("预计 \(away(first.end))没有可切换的 team", "Expected to run out of teams \(away(first.end))")
@@ -227,7 +240,10 @@ enum PanelFill {
         var planNote = "", planEnd = "", planGap = false
         let until = time(now.addingTimeInterval(horizon))
         if let forecast, let first, let cur, let rate {
-            steps.append(PlanStep(id: 0, kind: .now, time: L("现在", "Now"), text: L("在用 \(cur.name)", "Using \(cur.name)"), away: "", why: ""))
+            let fablePct = cur.modelPeak.map { "\($0.name) " + L("本周", "this week") + " \(pct($0.utilization))" } ?? ""
+            steps.append(PlanStep(id: 0, kind: .now, time: L("现在", "Now"),
+                                  text: nowOther ? L("在用 \(cur.name) · \(other)（\(fablePct)）", "Using \(cur.name) · \(other) (\(fablePct))") : L("在用 \(cur.name)", "Using \(cur.name)"),
+                                  away: "", why: ""))
             let later = Array(forecast.legs.dropFirst())
             if !auto {
                 if let why = first.why {
@@ -240,25 +256,35 @@ enum PanelFill {
             } else {
                 for (i, leg) in later.prefix(maxSteps).enumerated() {
                     let before = forecast.legs[i]
+                    // Already on the other model here: the forecast's first step says so again.
+                    if nowOther, i == 0, leg.how == .other, leg.org == before.org { continue }
+                    let wasOther = before.how == .other || (i == 0 && nowOther)
                     var kind = PlanStep.Kind.change
                     let text: String
                     switch leg.how {
                     case .reset: text = L("用免费重置，继续用 \(leg.name)", "Free reset, \(leg.name) stays in use"); kind = .reset
+                    case .resumed where wasOther:
+                        text = L("\(leg.name) 的 \(fableName) 恢复，换回 \(fableName)", "\(leg.name)'s \(fableName) is back: back to \(fableName)"); kind = .reset
                     case .resumed: text = L("\(leg.name) 的额度恢复，继续用", "\(leg.name)'s limits reset, it stays in use"); kind = .reset
-                    case .stuck where onOther(leg.start): text = L("没有能用 \(fableName) 的 team：改用 \(other)", "No team left for \(fableName): on to \(other)")
+                    case .other where leg.org == before.org:
+                        text = L("没有能用 \(fableName) 的 team：改用 \(other)", "No team left for \(fableName): on to \(other)")
+                    case .other:
+                        text = wasOther ? L("切到 \(leg.name)，继续用 \(other)", "Switch to \(leg.name), still on \(other)")
+                                        : L("切到 \(leg.name)，改用 \(other)", "Switch to \(leg.name) and move to \(other)")
                     case .stuck: text = L("没有可切换的 team，要等额度恢复", "No team to switch to: wait for limits to reset"); kind = .alert
                     case .switchedAndReset: text = L("切到 \(leg.name)，并用它的免费重置", "Switch to \(leg.name) and use its free reset")
+                    case .switched where wasOther: text = L("切到 \(leg.name)，换回 \(fableName)", "Switch to \(leg.name), back to \(fableName)")
                     default: text = L("切到 \(leg.name)", "Switch to \(leg.name)")
                     }
-                    let why = before.how == .stuck ? L("\(leg.name) 的额度恢复", "\(leg.name)'s limits reset") : "\(before.name) \(before.why ?? "")"
+                    let why = before.how == .stuck ? L("\(leg.name) 的额度恢复", "\(leg.name)'s limits reset")
+                        : leg.how == .resumed && wasOther ? L("\(fableName) 周用量低于 \(Int(policy.targetWeeklyMax))%", "\(fableName) week under \(Int(policy.targetWeeklyMax))%")
+                        : "\(before.name) \(before.why ?? "")"
                     steps.append(PlanStep(id: i + 1, kind: kind, time: time(leg.start), text: text, away: away(leg.start), why: why))
                 }
                 let rest = later.dropFirst(maxSteps)
-                let more = rest.filter { $0.how == .switched || $0.how == .switchedAndReset }.count
+                let more = zip(forecast.legs.dropFirst(maxSteps), rest).filter { $0.org != $1.org }.count
                 let then = L("之后还会再切换 \(more) 次", "Then \(more) more \(more == 1 ? "switch" : "switches")")
-                if let gap = rest.first(where: { $0.how == .stuck }), onOther(gap.start) {
-                    planEnd = (more > 0 ? then + L("；", "; ") : L("之后 ", "Then ")) + L("\(time(gap.start)) 起 \(fableName) 用完，改用 \(other)", "\(fableName) runs out at \(time(gap.start)): on to \(other)")
-                } else if let gap = rest.first(where: { $0.how == .stuck }) {
+                if let gap = rest.first(where: { $0.how == .stuck }) {
                     let span = gap.end < now.addingTimeInterval(horizon)
                         ? L("\(Race.span(gap.start, gap.end, now: now)) 没有可切换的 team", "no team to switch to \(Race.span(gap.start, gap.end, now: now))")
                         : L("\(time(gap.start)) 起没有可切换的 team", "no team to switch to from \(time(gap.start))")
@@ -300,10 +326,10 @@ enum PanelFill {
             }
             m.fallbackHelp = L("\(fable) 的周限额只管 \(fable)；\(other) 只受 5 小时和整周额度限制。按现在的速度估算：5 小时额度每小时用得和现在一样多，"
                 + "整周额度按整周和 \(fable) 周的比例折算；有 team 能用 \(fable) 时先用 \(fable)。所有 team 的 \(fable) 都用完时，自动切换改按 5 小时和整周额度选 team，"
-                + "把被 \(fable) 挡住或切换时打断的会话换成 \(other) 后让它们继续；当前 team 的 5 小时和整周还够时不切 team。之后切到 \(fable) 还有额度的 team 时，再把这些会话换回原来的模型。",
+                + "把被 \(fable) 挡住或切换时打断的会话换成 \(other) 后让它们继续；当前 team 的 5 小时和整周还够时不切 team。之后切到 \(fable) 还有额度的 team，或当前 team 的 \(fable) 周用量回到 \(Int(policy.targetWeeklyMax))% 以下时，再把这些会话换回原来的模型；只换本 app 换过的，你自己换的不动。",
                 "\(fable)'s weekly limit holds \(fable) alone; \(other) is held only by the 5-hour and weekly limits. Estimated at the current pace: the 5-hour limit fills as fast as now, "
                 + "the weekly limit at its share of the \(fable) week; \(fable) is used whenever a team has it. Once \(fable) is used up on every team, automatic switching picks teams by the 5-hour and weekly limits, "
-                + "and moves the sessions \(fable) stopped, or the switch cut off, to \(other) before they go on; with room left in the current team's 5 hours and week it stays. A later switch to a team with \(fable) left moves them back.")
+                + "and moves the sessions \(fable) stopped, or the switch cut off, to \(other) before they go on; with room left in the current team's 5 hours and week it stays. A later switch to a team with \(fable) left, or the current team's \(fable) week going back under \(Int(policy.targetWeeklyMax))%, moves them back; only the ones this app moved, never ones you moved yourself.")
         } else {
             m.fallback = ""
             m.fallbackDetail = ""
@@ -318,7 +344,9 @@ enum PanelFill {
             var parts: [String] = []
             switch r.role {
             case .running:
-                if let first, let why = first.why {
+                // On the other model here: what ends its run is the 5 hours or the week, not Fable.
+                let run = nowOther && second?.how == .other && second?.org == first?.org ? second : first
+                if let first = run, let why = first.why {
                     parts.append(L("\(why)还有 \(Race.until(first.end.timeIntervalSince(now)))", "\(why) in \(Race.until(first.end.timeIntervalSince(now)))"))
                     if auto, second?.how == .reset { parts.append(L("到时先重置", "free reset then")) }
                 }
@@ -384,31 +412,50 @@ enum PanelFill {
 
     /// How much of a team is used, in percent: the fuller of its 5 hours and its week, where a
     /// model's own week counts as the week.
-    private static func used(_ u: OrgUsage) -> Double? {
+    /// A model's own week (Fable's) is used up on this team: its sessions here run on the other
+    /// model (Opus 5.5), which only the 5 hours and the whole week hold.
+    static func onOther(_ u: OrgUsage, policy: Policy) -> Bool {
+        (u.modelPeak?.utilization ?? 0) >= policy.weeklySwitchAt
+    }
+
+    private static func used(_ u: OrgUsage, s: PanelState, policy: Policy, now: Date) -> Double? {
+        if onOther(u, policy: policy) {
+            let fiveRate = Race.rate(s.samples, org: u.orgUuid, now: now)?.five
+            return min(100, Race.firstShared(u, fiveRate: fiveRate, policy: policy, now: now).used)
+        }
         let five = u.fiveHour.map { min(100, $0.utilization) }
         let week = u.sevenDay == nil && u.modelPeak == nil ? nil : min(100, u.weeklyPeak)
         return [five, week].compactMap { $0 }.max()
     }
 
     /// What the menu bar icon's ring shows: how much of the team Desktop is on is used. Nil while
-    /// a switch or reset runs and when the team's usage could not be read.
-    static func used(_ s: PanelState) -> Double? {
+    /// a switch or reset runs and when the team's usage could not be read. Once Fable is used up
+    /// there, the limit of the model in use (Opus 5.5) that comes first, not Fable's 100%.
+    static func used(_ s: PanelState, policy: Policy = Config.defaults.policy, now: Date = Date()) -> Double? {
         guard !s.busy, let u = s.snap?.currentUsage, u.error == nil else { return nil }
-        return used(u)
+        return used(u, s: s, policy: policy, now: now)
     }
 
     /// The menu bar title: the team Desktop is on and how much of it is used.
-    static func title(_ s: PanelState, cfg: Config) -> (String, String) {
+    static func title(_ s: PanelState, cfg: Config, now: Date = Date()) -> (String, String) {
         Lang.speaking(cfg) {
             if s.busy { return (s.resetting ? L(" 重置中…", " Resetting…") : L(" 切换中…", " Switching…"), "") }
             if let p = s.pending { return (p.reset ? L(" ↻ 重置", " ↻ Reset") : " → \(cfg.shortName(p.team))", "") }
             guard let u = s.snap?.currentUsage else { return ("", "") }
             guard u.error == nil else { return (" \(cfg.shortName(u.name)) ?", "\(u.name)：\(u.error ?? "")") }
             func pct(_ v: Double?) -> String { v.map { "\(Int(min(100, $0).rounded()))%" } ?? "–" }
-            let text = " \(cfg.shortName(u.name)) " + pct(used(u))
+            let text = " \(cfg.shortName(u.name)) " + pct(used(u, s: s, policy: cfg.policy, now: now))
             let models = (u.models ?? []).map { L("，\($0.name) 本周 \(pct($0.utilization))", ", \($0.name) this week \(pct($0.utilization))") }.joined()
+            var other = ""
+            if onOther(u, policy: cfg.policy), let m = u.modelPeak {
+                let fiveRate = Race.rate(s.samples, org: u.orgUuid, now: now)?.five
+                let week = Race.firstShared(u, fiveRate: fiveRate, policy: cfg.policy, now: now).week
+                let model = cfg.fallbackModel ?? "Opus 5.5"
+                other = L("；\(m.name) 在这里用完了，会话用 \(model)，图标显示\(week ? "本周" : " 5 小时")的用量",
+                          "; \(m.name) is used up here, so sessions run on \(model); the icon shows the \(week ? "week" : "5 hours")")
+            }
             return (text, L("\(u.name) 已用：5 小时 \(pct(u.fiveHour?.utilization))，本周 \(pct(u.sevenDay?.utilization))",
-                            "\(u.name) used: 5h \(pct(u.fiveHour?.utilization)), this week \(pct(u.sevenDay?.utilization))") + models)
+                            "\(u.name) used: 5h \(pct(u.fiveHour?.utilization)), this week \(pct(u.sevenDay?.utilization))") + models + other)
         }
     }
 }

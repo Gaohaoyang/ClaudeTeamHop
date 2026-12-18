@@ -78,6 +78,35 @@ enum Models {
         }
     }
 
+    /// Whether the sessions moved off Fable go back to it on the team in use, with no switch:
+    /// its week there is under the target again and the team is not about to be left (a switch
+    /// moves them back on its own). Not without Fable's number to go by.
+    static func backHere(_ u: OrgUsage?, leaving: Bool, policy: Policy) -> Bool {
+        guard !leaving, let u, u.error == nil, let m = u.modelPeak else { return false }
+        return m.utilization < policy.targetWeeklyMax
+    }
+
+    /// The sessions moved to `other` to move back now, read on `org`: those still on `other`
+    /// there. Archived ones, and ones the user has put on yet another model since, are forgotten.
+    static func backChanges(org: String, other: String, forgetting: Bool = true) -> [Relay.ModelSet] {
+        let moved = moved()
+        guard !moved.isEmpty else { return [] }
+        var current: [String: String?] = [:], titles: [String: String] = [:]
+        for id in moved.keys {
+            guard let rec = Relay.sessionRecord(id, preferOrg: org), (rec["isArchived"] as? Bool) != true else { continue }
+            current[id] = rec["model"] as? String
+            titles[id] = rec["title"] as? String
+        }
+        if forgetting { forget(moved.keys.filter { (current[$0] ?? nil) != other }) }
+        return back(moved, current: current, titles: titles, other: other)
+    }
+
+    /// Of those, the ones to type `/model` into now: not mid-turn, not stopped at a prompt, not
+    /// tried a moment ago.
+    static func readyToMoveBack(_ changes: [Relay.ModelSet], running: Set<String>, tried: Set<String>) -> [Relay.ModelSet] {
+        changes.filter { !running.contains($0.sessionId) && !tried.contains($0.sessionId) }
+    }
+
     /// The relay for sessions moved to `other` where they stand (no switch): the ones in `ids`
     /// (stopped by a model's week, from Desktop's log) that are not archived and not on `other`
     /// already. Each gets `/model` first and then a message to go on.

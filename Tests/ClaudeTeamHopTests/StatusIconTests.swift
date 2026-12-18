@@ -3,9 +3,10 @@ import XCTest
 
 private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-private func state(five: Double, week: Double, fable: Double = 0, error: String? = nil) -> PanelState {
-    let usage = OrgUsage(orgUuid: "cur", name: "Team cur", fiveHour: UsageWindow(utilization: five, resetsAt: nil),
-                         sevenDay: UsageWindow(utilization: week, resetsAt: nil), error: error, fetchedAt: now,
+private func state(five: Double, week: Double, fable: Double = 0, error: String? = nil,
+                   fiveReset: Date? = nil, weekReset: Date? = nil) -> PanelState {
+    let usage = OrgUsage(orgUuid: "cur", name: "Team cur", fiveHour: UsageWindow(utilization: five, resetsAt: fiveReset),
+                         sevenDay: UsageWindow(utilization: week, resetsAt: weekReset), error: error, fetchedAt: now,
                          models: [ModelLimit(name: "Fable", utilization: fable, resetsAt: nil)])
     var st = PanelState()
     st.snap = Snapshot(at: now, current: "cur", usages: [usage], missing: [:], reconnect: [:], blocked: [:], next: nil, leaveReason: nil)
@@ -25,6 +26,32 @@ final class StatusIconTests: XCTestCase {
 
     func testAModelsOwnWeekCountsAsTheWeek() {
         XCTAssertEqual(PanelFill.used(state(five: 10, week: 20, fable: 93)) ?? -1, 93, accuracy: 0.001)
+    }
+
+    /// 12-17: with Fable used up on the team in use, its sessions run on Opus 5.5 there, held by
+    /// the 5 hours and the whole week alone; the ring said 100% (Fable's week) all the same.
+    /// With no pace to go by it shows the fuller of the two against its threshold.
+    func testOnceFableIsOutHereTheRingShowsTheSharedLimits() {
+        XCTAssertEqual(PanelFill.used(state(five: 30, week: 66, fable: 100), now: now) ?? -1, 66, accuracy: 0.001)
+        XCTAssertEqual(PanelFill.used(state(five: 80, week: 66, fable: 100), now: now) ?? -1, 80, accuracy: 0.001)
+        XCTAssertTrue(PanelFill.title(state(five: 30, week: 66, fable: 100), cfg: Config.defaults, now: now).0.hasSuffix(" 66%"))
+    }
+
+    /// At the pace so far, the one of the two that gets to its switch threshold first.
+    func testOnceFableIsOutHereTheRingShowsTheLimitThatComesFirst() {
+        let hour: TimeInterval = 3600
+        // 5 hours: 30% in the hour since the window started, so 90% two hours from now.
+        // Week: 66% in six days, so 95% days from now; it resets in one and starts again.
+        let st = state(five: 30, week: 66, fable: 100, fiveReset: now + 4 * hour, weekReset: now + 24 * hour)
+        XCTAssertEqual(PanelFill.used(st, now: now) ?? -1, 30, accuracy: 0.001)
+        // Week: 94.5% in six days, so 95% within the hour.
+        let full = state(five: 30, week: 94.5, fable: 100, fiveReset: now + 4 * hour, weekReset: now + 24 * hour)
+        XCTAssertEqual(PanelFill.used(full, now: now) ?? -1, 94.5, accuracy: 0.001)
+    }
+
+    func testOnceFableIsOutHereTheTooltipSaysWhatTheNumberIs() {
+        let tip = PanelFill.title(state(five: 30, week: 66, fable: 100), cfg: Config.defaults, now: now).1
+        XCTAssertEqual(tip, "Team cur 已用：5 小时 30%，本周 66%，Fable 本周 100%；Fable 在这里用完了，会话用 Opus 5.5，图标显示本周的用量")
     }
 
     func testTheRingNeverGoesOverFull() {

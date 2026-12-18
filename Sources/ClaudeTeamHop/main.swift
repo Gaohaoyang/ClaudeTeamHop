@@ -246,7 +246,37 @@ case "other-model":
         print("\(b.id) \(by ? "被模型周限额挡住" : "被共享额度挡住") 模型 \(Models.of(b.id, org: snap.current) ?? "?")：\(b.message.prefix(80))")
     }
     if blocked.isEmpty { print("没有被额度挡住的会话") }
-    print("已换到别的模型、等换回的会话：\(Models.moved())")
+    let other = Models.id(cfg.fallbackModel ?? "Opus 5.5")
+    let back = snap.current.map { Models.backChanges(org: $0, other: other, forgetting: false) } ?? []
+    print("由本 app 换到 \(cfg.fallbackModel ?? "Opus 5.5")、等换回的会话：\(back.count) 个" + back.map { "\n  「\($0.title)」\($0.from ?? "?") → \($0.model)" }.joined())
+    let leaving = snap.leaveReason != nil
+    let fable = snap.currentUsage?.modelPeak.map { "\($0.name) 本周 \(Int($0.utilization.rounded()))%" } ?? "读不到 Fable"
+    print("不切 team 就地换回：" + (Models.backHere(snap.currentUsage, leaving: leaving, policy: cfg.policy)
+        ? "会（\(fable)，空闲 1 分钟后）"
+        : "现在不会（\(fable)；" + ((snap.currentUsage?.modelPeak?.utilization ?? 100) >= cfg.policy.targetWeeklyMax
+            ? "要低于 \(Int(cfg.policy.targetWeeklyMax))%）" : "这个 team 到了切换阈值，切到有 Fable 的 team 时再换回）")))
+
+case "forecast":
+    // forecast: the next 24 hours as the panel's timetable works them out, leg by leg, with
+    // Fable alone and with the other model once Fable is used up. Changes nothing.
+    var c = cfg
+    let snap = Snapshot.take(&c)
+    let now = Date()
+    guard let current = snap.current, let cur = snap.currentUsage, cur.error == nil else { print("读不到当前 team 的用量"); exit(1) }
+    let samples = MenuBarApp.loadSamples()
+    guard let rate = Race.rate(samples, org: current, now: now) ?? Race.windowRate(cur, now: now) else { print("还没有速度可估"); exit(1) }
+    print(String(format: "速度：5 小时每小时 %.1f%%，周每小时 %.2f%%", rate.five, rate.week))
+    func show(_ f: Forecast) {
+        for l in f.legs {
+            print("  \(Race.time(l.start, now: now)) – \(Race.time(l.end, now: now))  \(l.name)  \(l.how)  \(l.why ?? "")")
+        }
+    }
+    print("只用 Fable：")
+    show(Race.forecast(snap.usages, current: current, rate: rate, policy: cfg.policy, missing: snap.missing, pagesHere: snap.pagesHere,
+                       useFreeReset: cfg.useFreeReset ?? true, now: now))
+    print("Fable 用完改用 \(cfg.fallbackModel ?? "Opus 5.5")：")
+    show(Race.forecast(snap.usages, current: current, rate: rate, policy: cfg.policy, missing: snap.missing, pagesHere: snap.pagesHere,
+                       useFreeReset: cfg.useFreeReset ?? true, other: Race.sharedRate(rate, cur), now: now))
 
 case "artifacts":
     // artifacts [--all]            pages in use (or all) and the team each copy lives in

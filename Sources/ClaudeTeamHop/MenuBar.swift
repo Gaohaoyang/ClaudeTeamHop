@@ -63,6 +63,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// not tried again for half an hour.
     private var otherTried: [String: Date] = [:]
     private var otherChecking = false
+    private var backTried: [String: Date] = [:]
+    private var backChecking = false
 
     /// Runs while the last switch has left Chrome on the team Desktop's connection to it still
     /// carries: looks for Desktop to dial that connection again, then moves Chrome over.
@@ -202,7 +204,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func evaluate(_ cfg: Config) {
-        guard cfg.autoSwitch ?? true, !busy, pending == nil, let snap = snapshot, let reason = snap.leaveReason else { return }
+        guard cfg.autoSwitch ?? true, !busy, pending == nil, let snap = snapshot else { return }
+        guard let reason = snap.leaveReason else {
+            if Models.backHere(snap.currentUsage, leaving: false, policy: cfg.policy) { moveBackHere(cfg, snap: snap) }
+            return
+        }
         if let t = noAutoSwitchBefore, Date() < t { return }
         if let s = snoozeUntil, Date() < s { return }
         // A free reset of this team comes first: it interrupts no session and moves nothing.
@@ -461,6 +467,55 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    /// Fable has room again on the team in use: the sessions this app moved to the other model
+    /// (and only those: `moved-models.json`) go back to the model they were on, with no switch.
+    /// Sessions mid-turn or at a prompt wait for a later look, and nothing is typed while the
+    /// user is at the keyboard or mouse (Desktop's window has to come forward for it).
+    private func moveBackHere(_ cfg: Config, snap: Snapshot) {
+        guard !backChecking, !busy, let org = snap.current, !Models.moved().isEmpty, Self.idleSeconds() >= 60 else { return }
+        backChecking = true
+        let now = Date()
+        let tried = Set(backTried.filter { now.timeIntervalSince($0.value) < 30 * 60 }.keys)
+        let other = Models.id(cfg.fallbackModel ?? "Opus 5.5"), otherName = cfg.fallbackModel ?? "Opus 5.5"
+        let here = cfg.name(of: org)
+        let fable = snap.currentUsage?.modelPeak.map { "\($0.name) 本周 \(Int($0.utilization.rounded()))%" } ?? ""
+        DispatchQueue.global(qos: .utility).async {
+            let reading = Sessions.runningNow()
+            let running = Set((reading.working + reading.asking).map(\.id))
+            let changes = Models.readyToMoveBack(Models.backChanges(org: org, other: other), running: running, tried: tried)
+            DispatchQueue.main.async {
+                self.backChecking = false
+                guard !changes.isEmpty, !self.busy, self.pending == nil, DesktopLog.currentOrg() == org else { return }
+                for c in changes { self.backTried[c.sessionId] = now }
+                let titles = changes.map { "「\($0.title)」" }.joined()
+                if Reset.rehearsal {
+                    self.lastStatus = Words("演练：本来会把 \(changes.count) 个换到 \(otherName) 的会话换回原来的模型",
+                                            "Rehearsal: \(changes.count) sessions moved to \(otherName) would have gone back")
+                    Log.info(self.lastStatus.zh + "：" + titles)
+                    self.updateTitle()
+                    return
+                }
+                Log.info("\(here) 的 Fable 又有额度了（\(fable)），不切 team：把 \(changes.count) 个由本 app 换到 \(otherName) 的会话换回原来的模型：" + titles)
+                self.background("换回 Fable") {
+                    guard let app = Desktop.app else { return Words("Desktop 没在运行，会话没换回", "Desktop is not running: nothing moved back") }
+                    let ax = AX.appElement(app)
+                    let before = Relay.focusedSession()
+                    let r = Models.apply(changes, ax: ax)
+                    if let before, changes.contains(where: { $0.sessionId == before }) == false { _ = Relay.open(before, ax: ax) }
+                    let text = r.text ?? "换模型 0/\(changes.count)"
+                    Log.info("换回模型：\(text)")
+                    return Words("\(here) 的 Fable 又有额度了：由本 app 换到 \(otherName) 的会话已换回｜结果：\(text)",
+                                 "Fable has room again on \(here): sessions this app had moved to \(otherName) went back (\(r.done.count)/\(changes.count))")
+                }
+            }
+        }
+    }
+
+    /// Seconds since the last key press, click or mouse move.
+    static func idleSeconds() -> Double {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    }
+
     /// What came of a free reset, in English for the panel (the report itself is the log's line).
     static func english(_ report: Reset.Report, team: String) -> String {
         switch report.outcome {
@@ -628,8 +683,9 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func updateTitle() {
         let state = panelState
-        let (title, tip) = PanelFill.title(state, cfg: Config.load())
-        let used = PanelFill.used(state).map { Int($0.rounded()) }
+        let cfg = Config.load()
+        let (title, tip) = PanelFill.title(state, cfg: cfg)
+        let used = PanelFill.used(state, policy: cfg.policy).map { Int($0.rounded()) }
         if item.button?.image == nil || used != iconUsed {
             iconUsed = used
             let icon = StatusIcon.image(used: used.map(Double.init))
@@ -655,7 +711,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    private static func loadSamples() -> [UsageSample] {
+    static func loadSamples() -> [UsageSample] {
         guard let data = try? Data(contentsOf: samplesFile), let s = try? JSONDecoder().decode([UsageSample].self, from: data) else { return [] }
         return Race.keep(s, now: Date())
     }

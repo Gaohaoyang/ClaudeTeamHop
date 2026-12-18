@@ -268,16 +268,7 @@ enum Switcher {
             Log.info("\(team.name) 的 \(u.modelPeak?.name ?? "Fable") 周额度不够（或读不到），\(moved.count) 个换到别的模型的会话先不换回")
             return []
         }
-        var current: [String: String?] = [:], titles: [String: String] = [:]
-        for id in moved.keys {
-            guard let rec = Relay.sessionRecord(id, preferOrg: org), (rec["isArchived"] as? Bool) != true else { continue }
-            current[id] = rec["model"] as? String
-            titles[id] = rec["title"] as? String
-        }
-        let other = Models.id(cfg.fallbackModel ?? "Opus 5.5")
-        // Gone, or put on yet another model since: no longer to be moved back.
-        Models.forget(moved.keys.filter { (current[$0] ?? nil) != other })
-        return Models.back(moved, current: current, titles: titles, other: other)
+        return Models.backChanges(org: org, other: Models.id(cfg.fallbackModel ?? "Opus 5.5"))
     }
 
     /// Desktop first, then Chrome, then the relay. Every step is checked against Desktop's log

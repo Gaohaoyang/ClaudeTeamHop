@@ -299,6 +299,9 @@ enum Race {
             // What the app does at the threshold, or as soon as it can after it.
             var next: (at: Int, how: LegStart)?
             if why == nil {
+                // On the other model, sessions go back to the first one only where its week is
+                // under the target again, as the app moves them back; until then they stay on it.
+                if onOther, (u.modelPeak?.utilization ?? 0) >= policy.targetWeeklyMax { continue }
                 next = (at, .resumed)
             } else if useFreeReset, case .use(let grant, let five, let weekly) = policy.resetVerdict(u) {
                 teams[at].takeReset(grant, five: five, weekly: weekly)
@@ -353,9 +356,8 @@ enum Race {
                          useFreeReset: useFreeReset, other: other, now: now, horizon: horizon)
         guard let start = f.firstOut, f.outByModel else { return nil }
         var stretches: [Downgrade.Stretch] = []
-        // A team switched to for the other model can still be used with the first one when its
-        // week is under the switch threshold (only switching there needed it under the target):
-        // that leg lasts a step, and the first model goes on there. It is not a stretch.
+        // A team switched to for the other model whose week for the first one is under the target
+        // goes back to it at once: that leg lasts a step. It is not a stretch.
         for leg in f.legs where leg.how == .other && leg.end.timeIntervalSince(leg.start) > 60 {
             if let last = stretches.last, abs(last.end.timeIntervalSince(leg.start)) < 1 {
                 stretches[stretches.count - 1].end = leg.end
@@ -374,6 +376,41 @@ enum Race {
     static func sharedRate(_ rate: (five: Double, week: Double), _ u: OrgUsage) -> (five: Double, week: Double) {
         guard u.weeklyPeak > 0 else { return rate }
         return (rate.five, rate.week * (u.sevenDay?.utilization ?? 0) / u.weeklyPeak)
+    }
+
+    /// Once a model's own week (Fable's) is used up on a team, what runs there runs on another
+    /// model, held by the shared limits alone: the one of them that gets to its switch threshold
+    /// first, and how much of it is used. The 5 hours go by `fiveRate` (points an hour) or else
+    /// by their window's average, the week by its window's average; a window that resets before
+    /// it gets there starts again from 0. With no pace for one of them, the fuller one against its
+    /// threshold.
+    static func firstShared(_ u: OrgUsage, fiveRate: Double?, policy: Policy, now: Date) -> (week: Bool, used: Double) {
+        let five = u.fiveHour?.utilization ?? 0, week = u.sevenDay?.utilization ?? 0
+        func average(_ w: UsageWindow?, length: TimeInterval) -> Double? {
+            guard let w, let r = w.resetsAt else { return nil }
+            let hours = now.timeIntervalSince(r.addingTimeInterval(-length)) / 3600
+            return hours >= 1.0 / 6 ? w.utilization / hours : nil
+        }
+        func hours(_ used: Double, to limit: Double, rate: Double?, resetsAt: Date?) -> Double? {
+            if used >= limit { return 0 }
+            guard let rate, rate > 0 else { return nil }
+            let h = (limit - used) / rate
+            if let r = resetsAt {
+                let left = r.timeIntervalSince(now) / 3600
+                if left >= 0, h > left { return left + limit / rate }
+            }
+            return h
+        }
+        let toFive = hours(five, to: policy.fiveHourSwitchAt, rate: fiveRate ?? average(u.fiveHour, length: 5 * 3600),
+                           resetsAt: u.fiveHour?.resetsAt)
+        let toWeek = hours(week, to: policy.weeklySwitchAt, rate: average(u.sevenDay, length: 7 * 86400), resetsAt: u.sevenDay?.resetsAt)
+        let weekFirst: Bool
+        if let a = toFive, let b = toWeek {
+            weekFirst = b < a
+        } else {
+            weekFirst = week / policy.weeklySwitchAt > five / policy.fiveHourSwitchAt
+        }
+        return weekFirst ? (true, week) : (false, five)
     }
 
     /// The limit at the switch threshold, as the forecast words it ("5 小时到 90%").

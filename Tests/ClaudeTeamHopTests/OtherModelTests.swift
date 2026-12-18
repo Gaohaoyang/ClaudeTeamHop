@@ -41,6 +41,58 @@ final class OtherModelTests: XCTestCase {
         XCTAssertEqual(s.otherStep(policy), .switchTo("b"))
     }
 
+    /// Already on Opus 5.5 where Fable is out (12-17 17:41 on): the 5 hours or the whole week
+    /// reaching the threshold there moves to the best team for them, sessions staying on Opus.
+    func testOnOpusTheFiveHoursOrTheWeekMoveOn() {
+        let others = [team("b", five: 0, week: 48, fable: 95), team("c", five: 0, week: 49, fable: 91)]
+        for cur in [team("cur", five: 91, week: 66, fable: 100), team("cur", five: 30, week: 96, fable: 100)] {
+            let s = snapshot([cur] + others)
+            XCTAssertNil(s.next)
+            XCTAssertEqual(s.otherStep(policy), .switchTo("b"))
+        }
+        // Below both thresholds it stays where it is.
+        XCTAssertEqual(snapshot([team("cur", five: 89, week: 94, fable: 100)] + others).otherStep(policy), .stay)
+        // And the reason given is the shared limit, not Fable's week.
+        XCTAssertEqual(policy.leaveReason(team("cur", five: 91, week: 66, fable: 100)), "5 小时用量 91%")
+    }
+
+    // MARK: back where it stands
+
+    /// 12-17: sessions the app moved to Opus 5.5 went back to Fable only on a switch to a team
+    /// with Fable. When Fable's week resets on the team in use there is no switch: they go back
+    /// where they are, once Fable is under the target again there.
+    func testFableBackOnTheTeamInUseMovesTheSessionsBack() {
+        XCTAssertTrue(Models.backHere(team("cur", five: 30, week: 66, fable: 0), leaving: false, policy: policy))
+        XCTAssertTrue(Models.backHere(team("cur", five: 30, week: 66, fable: 84), leaving: false, policy: policy))
+    }
+
+    func testFableStillShortHereKeepsThemOnOpus() {
+        XCTAssertFalse(Models.backHere(team("cur", five: 30, week: 66, fable: 85), leaving: false, policy: policy))
+        XCTAssertFalse(Models.backHere(team("cur", five: 30, week: 66, fable: 100), leaving: false, policy: policy))
+    }
+
+    /// The team is to be left anyway: the switch moves them back if the next team has Fable.
+    func testATeamToBeLeftLeavesMovingBackToTheSwitch() {
+        XCTAssertFalse(Models.backHere(team("cur", five: 92, week: 66, fable: 0), leaving: true, policy: policy))
+    }
+
+    /// Fable's week not read: nothing to go by, so nothing moves.
+    func testNoFableNumberMovesNothingBack() {
+        XCTAssertFalse(Models.backHere(team("cur", five: 30, week: 66, fable: nil), leaving: false, policy: policy))
+        var u = team("cur", five: 30, week: 66, fable: 0)
+        u.error = "读不到用量"
+        XCTAssertFalse(Models.backHere(u, leaving: false, policy: policy))
+        XCTAssertFalse(Models.backHere(nil, leaving: false, policy: policy))
+    }
+
+    /// A session mid-turn or stopped at a prompt is not typed into (a later look moves it back),
+    /// nor one tried a moment ago.
+    func testOnlyIdleSessionsAreMovedBack() {
+        let changes = ["a", "b", "c", "d"].map { Relay.ModelSet(sessionId: $0, title: $0, model: "claude-fable-5-2", from: "claude-opus-5-5") }
+        let ready = Models.readyToMoveBack(changes, running: ["b", "c"], tried: ["d"])
+        XCTAssertEqual(ready.map(\.sessionId), ["a"])
+    }
+
     func testATeamWithFableComesFirst() {
         let s = snapshot([team("cur", five: 40, week: 50, fable: 96), team("b", five: 0, week: 10, fable: 20)])
         XCTAssertEqual(s.next?.orgUuid, "b")
