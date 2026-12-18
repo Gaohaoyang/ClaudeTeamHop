@@ -7,6 +7,23 @@ enum Desktop {
 
     static var app: NSRunningApplication? { AX.runningApp(bundleID) }
 
+    /// Whether an element is Desktop asking to sign in again: a button that says so, or a short
+    /// line that is the prompt itself (a toast), not a conversation that mentions it.
+    static func isSignInPrompt(role: String, label: String, value: String) -> Bool {
+        guard ["AXButton", "AXStaticText", "AXLink"].contains(role) else { return false }
+        let text = (label.isEmpty ? value : label).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count <= 60 else { return false }
+        return text.range(of: #"^(sign|log) ?in again\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// Whether Desktop's windows show such a prompt now.
+    static func signInShown() -> Bool {
+        guard let app else { return false }
+        return !AX.all(in: AX.windows(AX.appElement(app))) { e in
+            isSignInPrompt(role: AX.role(e), label: AX.label(e), value: AX.value(e))
+        }.isEmpty
+    }
+
     static func switchViaMenu(to team: Team, cfg: Config) -> MenuOutcome {
         guard let app else { return .failed("Claude Desktop 没在运行") }
         let ax = AX.appElement(app)

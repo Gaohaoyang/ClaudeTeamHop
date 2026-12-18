@@ -271,6 +271,15 @@ enum Switcher {
         return Models.backChanges(org: org, other: Models.id(cfg.fallbackModel ?? "Opus 5.5"))
     }
 
+    enum SignInWait: Equatable { case none, wait, signedIn }
+
+    /// Whether the relay waits for the user to sign in again: only while Desktop shows a prompt
+    /// for it, whatever its log says.
+    static func signInWait(staleInLog: Bool, signedIn: Bool, promptShown: Bool) -> SignInWait {
+        if signedIn { return .signedIn }
+        return promptShown ? .wait : .none
+    }
+
     /// Desktop first, then Chrome, then the relay. Every step is checked against Desktop's log
     /// or the extension's storage; a failed step is reported, never skipped silently.
     static func run(to target: Team, cfg inCfg: Config, options: SwitchOptions = SwitchOptions()) -> SwitchReport {
@@ -396,27 +405,48 @@ enum Switcher {
         Log.info("Chrome：\(chrome)")
 
         // 2b. A team Desktop has not used for a while may need a fresh sign-in before Claude Code
-        // can run there ("Sign in again to continue"; main.log: session_stale_relogin). Point the
-        // user at it and hold the relay until the sign-in is done, so the messages are not typed
-        // into sessions that cannot start yet.
+        // can run there ("Sign in again to continue"). Point the user at it and hold the relay
+        // until the sign-in is done, so the messages are not typed into sessions that cannot
+        // start yet. Desktop's log calling the sign-in stale (session_stale_relogin) is not
+        // enough: Desktop often goes on with another credential and shows nothing, and the
+        // sessions run (12-17, 12-18: four switches waited 10 minutes for nothing). Only a
+        // prompt on screen is a reason to wait.
         var signIn = "不需要"
         if switched, let org = team.orgUuid {
-            let stale = waitFor(6, every: 1) {
-                DesktopLog.lines(since: t0).contains { $0.contains("session_stale_relogin") } ? true : nil
-            }
-            if stale != nil {
-                let signedIn = { DesktopLog.lines(since: t0).contains { $0.contains("obtained new token for orgId=\(org)") } }
-                if !signedIn() {
-                    notify("ClaudeTeamHop · 需要重新登录",
-                           "\(team.name) 要你重新登录一次：点 Desktop 里的「Sign in again」。登录后我再让被打断的会话继续。")
-                    Desktop.app?.activate(options: [.activateAllWindows])
-                    let t = Date()
-                    let ok = waitFor(600, every: 2) { signedIn() ? true : nil } != nil
-                    let secs = Int(Date().timeIntervalSince(t))
-                    signIn = ok ? "等你重新登录（\(secs / 60)m\(secs % 60)s）" : "10 分钟内没登录，Desktop 会在你登录后补发卡住的消息"
-                } else {
-                    signIn = "已重新登录"
+            let signedIn = { DesktopLog.lines(since: t0).contains { $0.contains("obtained new token for orgId=\(org)") } }
+            let stale = DesktopLog.lines(since: t0).contains { $0.contains("session_stale_relogin") }
+            let first = waitFor(stale ? 8 : 1, every: 1) { () -> SignInWait? in
+                let w = signInWait(staleInLog: stale, signedIn: signedIn(), promptShown: Desktop.signInShown())
+                return w == .none ? nil : w
+            } ?? .none
+            switch first {
+            case .none:
+                if stale {
+                    signIn = "Desktop 日志说 \(team.name) 的登录过期了，但界面上没有要你登录的提示，会话照常能跑，不等"
+                    Log.info("登录：\(signIn)")
                 }
+            case .signedIn:
+                signIn = "已重新登录"
+                Log.info("登录：\(signIn)")
+            case .wait:
+                notify("ClaudeTeamHop · 需要重新登录",
+                       "\(team.name) 要你重新登录一次：点 Desktop 里的「Sign in again」。登录后我再让被打断的会话继续。")
+                Desktop.app?.activate(options: [.activateAllWindows])
+                let t = Date()
+                // Until the sign-in is done, or the prompt has been gone a while (a toast goes
+                // away by itself; Desktop holds typed messages until the sign-in).
+                var goneSince: Date?
+                let ok = waitFor(600, every: 2) { () -> Bool? in
+                    if signedIn() { return true }
+                    if Desktop.signInShown() { goneSince = nil; return nil }
+                    let since = goneSince ?? Date()
+                    goneSince = since
+                    return Date().timeIntervalSince(since) >= 10 ? false : nil
+                }
+                let secs = Int(Date().timeIntervalSince(t))
+                signIn = ok == true ? "等你重新登录（\(secs / 60)m\(secs % 60)s）"
+                    : ok == false ? "登录提示不见了，没等到重新登录（\(secs / 60)m\(secs % 60)s）；Desktop 会在你登录后补发卡住的消息"
+                    : "10 分钟内没登录，Desktop 会在你登录后补发卡住的消息"
                 Log.info("登录：\(signIn)")
             }
         }

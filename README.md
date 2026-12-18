@@ -146,8 +146,10 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   A reset cannot be taken back: with `TEAMHOP_RESET_REHEARSAL=1` in its environment the app
   goes through every step, presses no reset button and switches no team (an org id instead of
   `1` rehearses as if Desktop were on that team).
-- If the new team needs a fresh sign-in ("Sign in again to continue"), says so and waits up to
-  10 minutes for it.
+- If Desktop shows a prompt to sign in again to the new team ("Sign in again to continue"),
+  says so and waits up to 10 minutes for it. Desktop's log calling the sign-in stale
+  (`session_stale_relogin`) is not enough: Desktop often goes on with another credential and
+  shows nothing, and the sessions there run.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were
   stuck on a usage limit) get a message typed into their prompt box asking them to continue,
   restart local services and monitors, and check whether their artifacts need republishing.
