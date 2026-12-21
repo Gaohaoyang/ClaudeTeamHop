@@ -46,12 +46,19 @@ struct Policy {
         return nil
     }
 
-    /// The same for a model that only the 5 hours and the whole week hold (Opus 5.5): a model's
+    /// The same for a model that only the 5 hours and the whole week hold (Opus 5.6): a model's
     /// own week (Fable's) is left out.
     func sharedLeaveReason(_ u: OrgUsage) -> String? {
         var shared = u
         shared.models = nil
         return leaveReason(shared)
+    }
+
+    /// The models whose own week alone is out on a team (Fable), with room in its 5 hours and its
+    /// whole week: another model can go on there.
+    func modelsOutAlone(_ u: OrgUsage) -> [String] {
+        guard u.error == nil, sharedLeaveReason(u) == nil else { return [] }
+        return (u.models ?? []).filter { $0.utilization >= weeklySwitchAt }.map(\.name)
     }
 
     /// Best team for such a model, once no team can be used with the one that has a week of its
@@ -113,7 +120,7 @@ struct Snapshot {
     var pagesHere: [String: Int] = [:]
     /// With no team to switch to as it is: the one to switch to and use its free reset there.
     var resetFallback: ResetFallback? = nil
-    /// With neither: the team to go on with the other model (Opus 5.5) on, picked by the 5 hours
+    /// With neither: the team to go on with the other model (Opus 5.6) on, picked by the 5 hours
     /// and the whole week alone; set only when some team's model week (Fable's) is why there is none.
     var otherNext: OrgUsage? = nil
 

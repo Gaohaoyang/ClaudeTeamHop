@@ -10,7 +10,7 @@ struct PendingView {
     var running: [String] = []
     var reset = false
     var resetThere = false
-    /// A switch for this other model (Opus 5.5): no team has room for Fable.
+    /// A switch for this other model (Opus 5.6): no team has room for Fable.
     var otherModel: String? = nil
 }
 
@@ -65,8 +65,8 @@ enum PanelFill {
         // worded when it was read).
         let leaveReason = snap?.leaveReason.map { r in cur.flatMap { policy.leaveReason($0) } ?? r }
         // The models with a week of their own (Fable), and the other model that goes on once no
-        // team has room for them (Opus 5.5).
-        let other = cfg.fallbackModel ?? "Opus 5.5"
+        // team has room for them (Opus 5.6).
+        let other = cfg.otherModelName
         var limited: [String] = []
         for u in snap?.usages ?? [] where u.error == nil {
             for m in u.models ?? [] where !limited.contains(m.name) { limited.append(m.name) }
@@ -107,7 +107,7 @@ enum PanelFill {
                                   now: now, horizon: horizon)
         }()
         let fableName = limited.joined(separator: L("、", " and "))
-        // For the headline: "；改用 Opus 5.5 能撑到 19:55".
+        // For the headline: "；改用 Opus 5.6 能撑到 19:55".
         let downShort: String = {
             guard let down, !down.stretches.isEmpty else { return "" }
             return down.runsOutAt.map { L("；改用 \(other) 能撑到 \(time($0))", "; with \(other) it lasts until \(time($0))") }
@@ -421,7 +421,7 @@ enum PanelFill {
     /// How much of a team is used, in percent: the fuller of its 5 hours and its week, where a
     /// model's own week counts as the week.
     /// A model's own week (Fable's) is used up on this team: its sessions here run on the other
-    /// model (Opus 5.5), which only the 5 hours and the whole week hold.
+    /// model (Opus 5.6), which only the 5 hours and the whole week hold.
     static func onOther(_ u: OrgUsage, policy: Policy) -> Bool {
         (u.modelPeak?.utilization ?? 0) >= policy.weeklySwitchAt
     }
@@ -438,7 +438,7 @@ enum PanelFill {
 
     /// What the menu bar icon's ring shows: how much of the team Desktop is on is used. Nil while
     /// a switch or reset runs and when the team's usage could not be read. Once Fable is used up
-    /// there, the limit of the model in use (Opus 5.5) that comes first, not Fable's 100%.
+    /// there, the limit of the model in use (Opus 5.6) that comes first, not Fable's 100%.
     static func used(_ s: PanelState, policy: Policy = Config.defaults.policy, now: Date = Date()) -> Double? {
         guard !s.busy, let u = s.snap?.currentUsage, u.error == nil else { return nil }
         return used(u, s: s, policy: policy, now: now)
@@ -458,7 +458,7 @@ enum PanelFill {
             if onOther(u, policy: cfg.policy), let m = u.modelPeak {
                 let fiveRate = Race.rate(s.samples, org: u.orgUuid, now: now)?.five
                 let week = Race.firstShared(u, fiveRate: fiveRate, policy: cfg.policy, now: now).week
-                let model = cfg.fallbackModel ?? "Opus 5.5"
+                let model = cfg.otherModelName
                 other = L("；\(m.name) 在这里用完了，会话用 \(model)，图标显示\(week ? "本周" : " 5 小时")的用量",
                           "; \(m.name) is used up here, so sessions run on \(model); the icon shows the \(week ? "week" : "5 hours")")
             }

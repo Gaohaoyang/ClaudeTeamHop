@@ -131,9 +131,9 @@ final class LanguageTests: XCTestCase {
 
     func testTheOtherModelInEnglish() {
         let m = filled(state([team("cur", five: 60, week: 10), team("b", five: 0, week: 20, fable: 100)]), cfg: english)
-        XCTAssertEqual(m.headline, "Expected switch to TB in 1h, moving to Opus 5.5")
-        XCTAssertTrue(m.fallback.hasPrefix("When Fable runs out, use Opus 5.5: it lasts until "), m.fallback)
-        XCTAssertTrue(m.fallbackDetail.hasPrefix("Stretches on Opus 5.5: "), m.fallbackDetail)
+        XCTAssertEqual(m.headline, "Expected switch to TB in 1h, moving to Opus 5.6")
+        XCTAssertTrue(m.fallback.hasPrefix("When Fable runs out, use Opus 5.6: it lasts until "), m.fallback)
+        XCTAssertTrue(m.fallbackDetail.hasPrefix("Stretches on Opus 5.6: "), m.fallbackDetail)
     }
 
     func testTheStatusLineIsSaidInThePanelsLanguage() {

@@ -129,7 +129,7 @@ final class PanelModel: ObservableObject {
     @Published var planEnd = ""
     /// That last line says no team is left: it is drawn in the alert color.
     @Published var planEndAlert = false
-    /// Once no team is left for Fable: how long another model lasts ("Fable 用完后改用 Opus 5.5：
+    /// Once no team is left for Fable: how long another model lasts ("Fable 用完后改用 Opus 5.6：
     /// 还能用 6 小时 20 分，到 22:00"), on which teams, and why (the tooltip).
     @Published var fallback = ""
     /// The most the panel can be tall on the screen it opens on (nil: no limit, as in pictures).

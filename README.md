@@ -33,35 +33,35 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   ![The panel, with made-up teams](docs/panel.png)
 - Fable has a week of its own, apart from the 5 hours and the whole week that every model
   shares. With automatic switching on, the timetable counts in what the app does once no team
-  has Fable left: it goes on with another model (Opus 5.5), switching between the teams whose 5
-  hours and week have room (`切到 Team B，继续用 Opus 5.5`) and back to Fable where its week
+  has Fable left: it goes on with another model (Opus 5.6), switching between the teams whose 5
+  hours and week have room (`切到 Team B，继续用 Opus 5.6`) and back to Fable where its week
   resets (`Team A 的 Fable 恢复，换回 Fable`). "No team to switch to" shows only when no team has
   room for Opus either. Below it the panel says until when that lasts at the current pace and
-  lists every stretch on the other model with its teams (e.g. `Fable 用完时改用 Opus 5.5：能撑到
-  19:55，还有 19 小时` and `要用 Opus 5.5 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`).
+  lists every stretch on the other model with its teams (e.g. `Fable 用完时改用 Opus 5.6：能撑到
+  19:55，还有 19 小时` and `要用 Opus 5.6 的时段：10:26–12:02 Team A；14:30–18:39 Team B、Team C`).
   Set `fallbackModel` in the config to name another model. `claudeteamhop forecast` prints the
   legs of the forecast, with Fable alone and with the other model.
 - Once no team has room for Fable (none can be switched to, not even through a free reset),
-  automatic switching goes on with Opus 5.5:
+  automatic switching goes on with Opus 5.6:
   - While the team in use still has room in its 5 hours and its whole week, it stays. Sessions
-    that Fable's week stopped (Desktop's log says "your Fable limit") are moved to Opus 5.5 and
+    that Fable's week stopped (Desktop's log says "your Fable limit") are moved to Opus 5.6 and
     told to go on. Each is tried once in half an hour.
   - When the team in use reaches 90% of its 5 hours or 95% of its week, the team switched to is
     the best one by those two limits alone, after the usual notice and wait. The sessions the
-    switch cut off, or that a limit stopped, are moved to Opus 5.5 if they are on Fable or Fable
+    switch cut off, or that a limit stopped, are moved to Opus 5.6 if they are on Fable or Fable
     stopped them, and then continued.
   - A later switch to a team with Fable left moves those sessions back to the model they were
     on, idle ones too. So does Fable's week resetting on the team in use (under 85% there
     again), with no switch: idle sessions only, and only after a minute with no key press or
     mouse move, since Desktop's window comes forward for it.
   - Only sessions this app moved are moved back (it keeps them in `moved-models.json`). A
-    session you put on Opus 5.5 yourself is never touched, and one you put on another model
+    session you put on Opus 5.6 yourself is never touched, and one you put on another model
     by hand after the app moved it is dropped from the list.
-  - While Desktop runs on Opus 5.5 because Fable is used up on the team in use, the menu bar
+  - While Desktop runs on Opus 5.6 because Fable is used up on the team in use, the menu bar
     shows that team's 5 hours or whole week, whichever reaches its switch threshold first at
     the current pace, not Fable's 100%. The tooltip says which.
 
-  A model is changed the way a person changes it: the app types `/model claude-opus-5-5` into
+  A model is changed the way a person changes it: the app types `/model claude-opus-5-6` into
   the session's prompt box (the id comes from `fallbackModel`) and waits for Desktop's log to show
   `LocalSessions.setModel` for it. Desktop keeps the model in the session's record, and the
   sessions copied to the next team keep it. A prompt box that already holds text is left
@@ -130,7 +130,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   `ineligible`, reason `surface`), so the app uses it the way a person does: it opens Settings →
   Usage in Desktop from the app menu, presses "Reset for free" and the confirmation that
   follows, closes Settings and gives the front app back. That takes a few seconds, during which
-  Desktop has the keyboard. A dialog that does not speak of resetting, or whose confirming
+  Desktop has the keyboard. A Usage page that does not show (Desktop reloads its window after a
+  sign-in) is tried once more, and the confirmation's buttons are waited for, up to 12 seconds.
+  A dialog that does not speak of resetting, or whose confirming
   button is not clear, is not confirmed: it is left with its own button (Cancel, Save for
   later). Settings is closed with its Close button. No Escape is sent anywhere: the key goes to
   whatever has the keyboard, which may be the session in front. Whether the reset happened is read from the
@@ -139,7 +141,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   is there, pressing nothing.
 - When no team can be switched to as it is, a team at its limit that still holds a usable free
   reset is the fallback: the app switches there (same notice and wait) and uses that team's
-  reset as soon as Desktop is on it, before the relay wakes the interrupted sessions. `usage`
+  reset as soon as Desktop is on it, before the relay wakes the interrupted sessions. If that
+  reset does not go through and only Fable's week is used up there, those on Fable are moved to
+  the other model first, so they do not stop on Fable's limit again. `usage`
   and the panel show it as "备选" with the usage the reset should leave.
   With `useFreeReset: false` in the config the app leaves resets alone and the switch notice
   only says that one is there: use it by hand while the switch is announced or waiting, and the
@@ -150,7 +154,8 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
 - If Desktop shows a prompt to sign in again to the new team ("Sign in again to continue"),
   says so and waits up to 10 minutes for it. Desktop's log calling the sign-in stale
   (`session_stale_relogin`) is not enough: Desktop often goes on with another credential and
-  shows nothing, and the sessions there run.
+  shows nothing, and the sessions there run. Once the prompt is clicked it waits for the
+  sign-in itself, until Desktop's log shows the new token or that the login page was left.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were
   stuck on a usage limit) get a message typed into their prompt box asking them to continue,
   restart local services and monitors, and check whether their artifacts need republishing.
@@ -216,7 +221,8 @@ break it, and you should check that this kind of automation fits the terms of yo
 
 `~/.local/bin/claudeteamhop help` lists the commands (`usage`, `connectors`, `switch <team>`,
 `sync-sessions <team>`, `relay-missed`, …). `relay-missed` sends the "continue" message again
-to sessions the last switch cut off that are still stopped (`--dry-run` only lists them).
+to sessions the last switch cut off that are still stopped, and to those whose latest turn
+stopped on a usage limit (`--dry-run` only lists them).
 `running` lists the sessions that are mid-turn right now, the ones an automatic switch waits
 for, and separately the ones that only wait for your approval or answer.
 A session the switch log missed can be named: `relay-missed local_…` (one that is mid-turn

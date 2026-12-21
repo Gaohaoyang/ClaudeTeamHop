@@ -1,11 +1,11 @@
 import AppKit
 
-/// Going on with another model (Opus 5.5) while no team has room for the one with a week of its
+/// Going on with another model (Opus 5.6) while no team has room for the one with a week of its
 /// own (Fable), and back once a team has it again. A session's model is changed the way the user
 /// changes it: `/model <id>` typed into its prompt box. Desktop records that in the session's
 /// record (`LocalSessions.setModel`), and a switch carries the record to the next team.
 enum Models {
-    /// "Opus 5.5" → "claude-opus-5-5": the id `/model` takes for a model's name.
+    /// "Opus 5.6" → "claude-opus-5-6": the id `/model` takes for a model's name.
     static func id(_ name: String) -> String {
         "claude-" + name.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
     }
@@ -21,7 +21,7 @@ enum Models {
         Relay.sessionRecord(id, preferOrg: org ?? "")?["model"] as? String
     }
 
-    /// "claude-opus-5-5" → "Opus 5.5", "claude-fable-5-2" → "Fable 5.2": a model id as people say it.
+    /// "claude-opus-5-6" → "Opus 5.6", "claude-fable-5-2" → "Fable 5.2": a model id as people say it.
     static func name(_ id: String) -> String {
         var parts = id.split(separator: "-").map(String.init)
         if parts.first == "claude" { parts.removeFirst() }

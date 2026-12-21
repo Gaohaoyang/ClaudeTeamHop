@@ -56,6 +56,15 @@ enum ResetButton {
 
     static func leftOpenText(dismissed: Bool) -> String { dismissed ? "" : "；它还开着，要在 Desktop 里手动关掉" }
 
+    /// Everything in a dialog that is not plain layout, with its role and whether it is greyed
+    /// out: what the log needs when no button could be told.
+    private static func contents(_ dialog: AXUIElement) -> String {
+        AX.all(in: [dialog]) { !["AXGroup", "AXImage", "AXUnknown", ""].contains(AX.role($0)) }.prefix(40).map { e in
+            let text = OrgMenu.clean(AX.label(e).isEmpty ? AX.value(e) : AX.label(e))
+            return AX.role(e) + "「\(text.prefix(60))」" + (AX.enabled(e) ? "" : "（灰）")
+        }.joined(separator: "、")
+    }
+
     /// Leaves a dialog that is not confirmed with its own button; false when it has none or the
     /// button could not be pressed, and the dialog stays.
     private static func leave(_ buttons: [AXUIElement], _ labels: [String]) -> Bool {
@@ -69,6 +78,35 @@ enum ResetButton {
     /// never confirmed.
     static func speaksOfReset(_ texts: [String]) -> Bool {
         texts.contains { $0.lowercased().contains("reset") }
+    }
+
+    enum Confirmation: Equatable { case press(Int), notReset, unclear }
+
+    /// What to do with the dialog that came up after the button. `unclear` is also what a dialog
+    /// gives whose buttons are not there yet.
+    static func judge(texts: [String], labels: [String]) -> Confirmation {
+        guard speaksOfReset(texts + labels) else { return .notReset }
+        return confirm(among: labels).map { .press($0) } ?? .unclear
+    }
+
+    enum Found<Button> { case button(Button), none, closed }
+    enum Look<Button> { case button(Button), none, failed(String) }
+
+    /// Opens the Usage page and looks for the button, twice at most: right after a sign-in
+    /// Desktop reloads its window under the page, and a person can close Settings.
+    static func find<Button>(open: () -> String?, look: () -> Found<Button>, pause: (String) -> Void) -> Look<Button> {
+        let tries = 2
+        var problem = ""
+        for attempt in 1...tries {
+            if attempt > 1 { pause(problem) }
+            if let p = open() { problem = p; continue }
+            switch look() {
+            case .button(let b): return .button(b)
+            case .none: return .none
+            case .closed: problem = "Desktop 的 Settings 打开后被关掉了"
+            }
+        }
+        return .failed("\(problem)（试了 \(tries) 次）")
     }
 
     private static func isDialog(_ e: AXUIElement) -> Bool { dialogs.contains(AX.str(e, kAXSubroleAttribute)) }
@@ -126,13 +164,11 @@ enum ResetButton {
             return shown == nil ? "Usage 页没有显示出来" : nil
         }
 
-        enum Found { case button(AXUIElement), none, closed }
-
         /// Looks for the reset button. The page draws its limits a moment after it opens, and
         /// the reset part comes with them, so "none" is said only once that part has been
         /// there for a while. Settings is looked up afresh every time: the page redraws it, and
         /// a person can close it.
-        func lookForButton(wait: TimeInterval) -> Found {
+        func lookForButton(wait: TimeInterval) -> Found<AXUIElement> {
             let deadline = Date().addingTimeInterval(wait)
             var partSeen: Date?
             while true {
@@ -147,6 +183,13 @@ enum ResetButton {
                 if Date() > deadline { return .none }
                 Thread.sleep(forTimeInterval: 0.5)
             }
+        }
+
+        func find() -> Look<AXUIElement> {
+            ResetButton.find(open: open, look: { self.lookForButton(wait: 12) }, pause: { problem in
+                Log.info("\(problem)，过几秒再试一次")
+                Thread.sleep(forTimeInterval: 5)
+            })
         }
 
         /// What the page says about resets, for the log.
@@ -192,19 +235,14 @@ enum ResetButton {
         guard let app = Desktop.app else { return "Claude Desktop 没在运行" }
         let visit = Visit(app: app)
         defer { visit.close() }
-        for attempt in 1...2 {
-            if let problem = visit.open() { return problem }
-            let found = visit.lookForButton(wait: 12)
-            if case .closed = found {
-                if attempt == 1 { continue }
-                return "Settings 打开后两次都被关掉了，没看成"
-            }
-            let texts = visit.resetTexts().map { "「\($0)」" }.joined()
-            var button = "没有"
-            if case .button(let b) = found { button = "有（「\(OrgMenu.clean(AX.label(b)))」），没有点" }
-            return "Usage 页打开了；页面上关于重置的文字：\(texts.isEmpty ? "没有" : texts)；Reset for free 按钮：\(button)"
+        var button = "没有"
+        switch visit.find() {
+        case .failed(let problem): return "没看成：\(problem)"
+        case .button(let b): button = "有（「\(OrgMenu.clean(AX.label(b)))」），没有点"
+        case .none: break
         }
-        return "没看成"
+        let texts = visit.resetTexts().map { "「\($0)」" }.joined()
+        return "Usage 页打开了；页面上关于重置的文字：\(texts.isEmpty ? "没有" : texts)；Reset for free 按钮：\(button)"
     }
 
     /// Presses the reset button and its confirmation.
@@ -213,39 +251,52 @@ enum ResetButton {
         guard let app = Desktop.app else { return .notPressed("Claude Desktop 没在运行") }
         let visit = Visit(app: app)
         defer { visit.close() }
-        var button: AXUIElement?
-        for attempt in 1...2 where button == nil {
-            if let problem = visit.open() { return .notPressed(problem) }
-            switch visit.lookForButton(wait: 12) {
-            case .button(let b):
-                button = b
-            case .none:
-                let texts = visit.resetTexts().map { "「\($0)」" }.joined()
-                return .notPressed("Desktop 的 Usage 页上没有 Reset for free 按钮" + (texts.isEmpty ? "" : "（页面上写着\(texts)）"))
-            case .closed:
-                if attempt == 1 { Log.info("Settings 打开后被关掉了，再打开一次"); continue }
-                return .notPressed("Desktop 的 Settings 打开后两次都被关掉了")
-            }
+        let button: AXUIElement
+        switch visit.find() {
+        case .button(let b): button = b
+        case .failed(let problem): return .notPressed(problem)
+        case .none:
+            let texts = visit.resetTexts().map { "「\($0)」" }.joined()
+            return .notPressed("Desktop 的 Usage 页上没有 Reset for free 按钮" + (texts.isEmpty ? "" : "（页面上写着\(texts)）"))
         }
-        guard let button else { return .notPressed("没找到 Reset for free 按钮") }
         let before = AX.all(in: visit.roots, isDialog)
         guard AX.press(button) else { return .notPressed("按不下 Reset for free 按钮") }
         // The page asks before it resets. The confirmation is the dialog that was not there before.
-        guard let dialog = waitFor(8, every: 0.3, {
-            AX.all(in: visit.roots, isDialog).first { d in !before.contains { same($0, d) } }
-        }) else {
+        func newDialog() -> AXUIElement? {
+            AX.all(in: visit.roots, isDialog).first { d in
+                !settingsTitles.contains(AX.label(d)) && !before.contains { same($0, d) }
+            }
+        }
+        guard var dialog = waitFor(8, every: 0.3, newDialog) else {
             Log.info("点了 Reset for free，没有弹出确认框")
             return .pressed
         }
-        let buttons = AX.all(in: [dialog]) { isButton(AX.role($0)) && AX.enabled($0) }
-        let labels = buttons.map { OrgMenu.clean(AX.label($0)) }
-        let seen = "看到的按钮：\(labels.filter { !$0.isEmpty }.joined(separator: " / "))"
-        let texts = [AX.label(dialog)] + AX.all(in: [dialog]) { ["AXStaticText", "AXHeading"].contains(AX.role($0)) }.map { AX.value($0) + AX.label($0) } + labels
-        guard speaksOfReset(texts) else {
-            let title = AX.label(dialog)
-            return .notPressed("点了 Reset for free 之后弹出的不是重置确认框（「\(title)」，\(seen)），没有点" + leftOpenText(dismissed: leave(buttons, labels)))
+        // Its buttons can come a moment after it (12-21: read at once, it had none, twice), and
+        // the page may draw it anew with them: it is looked up again until it is clear which
+        // button confirms.
+        var buttons: [AXUIElement] = [], labels: [String] = [], verdict = Confirmation.unclear
+        _ = waitFor(12, every: 0.5) { () -> Bool? in
+            guard let d = newDialog() else { return nil }
+            dialog = d
+            buttons = AX.all(in: [d]) { isButton(AX.role($0)) && AX.enabled($0) }
+            labels = buttons.map { OrgMenu.clean(AX.label($0)) }
+            let texts = [AX.label(d)] + AX.all(in: [d]) { ["AXStaticText", "AXHeading"].contains(AX.role($0)) }.map { AX.value($0) + AX.label($0) }
+            verdict = judge(texts: texts, labels: labels)
+            if case .press = verdict { return true }
+            return nil
         }
-        guard let pick = confirm(among: labels) else {
+        let seen = "看到的按钮：\(labels.filter { !$0.isEmpty }.joined(separator: " / "))"
+        let pick: Int
+        switch verdict {
+        case .press(let i): pick = i
+        case .notReset:
+            return .notPressed("点了 Reset for free 之后弹出的不是重置确认框（「\(AX.label(dialog))」，\(seen)），没有点" + leftOpenText(dismissed: leave(buttons, labels)))
+        case .unclear:
+            guard newDialog() != nil else {
+                Log.info("重置确认框自己关掉了，看用量判断有没有重置")
+                return .pressed
+            }
+            Log.info("重置确认框「\(AX.label(dialog))」等了 12 秒还认不出确认按钮，里面有：\(contents(dialog))")
             return .notPressed("重置确认框里认不出哪个是确认按钮（\(seen)），没有点" + leftOpenText(dismissed: leave(buttons, labels)))
         }
         Log.info("Desktop 弹出重置确认框「\(AX.label(dialog))」，点「\(labels[pick])」")
@@ -257,3 +308,5 @@ enum ResetButton {
         return .pressed
     }
 }
+
+extension ResetButton.Look: Equatable where Button: Equatable {}

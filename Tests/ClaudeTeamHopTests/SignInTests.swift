@@ -21,10 +21,10 @@ final class SignInTests: XCTestCase {
     }
 
     func testTheLogLineAloneIsNoReasonToWait() {
-        XCTAssertEqual(Switcher.signInWait(staleInLog: true, signedIn: false, promptShown: false), .none)
-        XCTAssertEqual(Switcher.signInWait(staleInLog: true, signedIn: false, promptShown: true), .wait)
-        XCTAssertEqual(Switcher.signInWait(staleInLog: true, signedIn: true, promptShown: true), .signedIn)
-        XCTAssertEqual(Switcher.signInWait(staleInLog: false, signedIn: false, promptShown: true), .wait)
-        XCTAssertEqual(Switcher.signInWait(staleInLog: false, signedIn: false, promptShown: false), .none)
+        XCTAssertEqual(Switcher.signInWait(staleInLog: true, signedIn: false, promptShown: false, underway: false), .none)
+        XCTAssertEqual(Switcher.signInWait(staleInLog: true, signedIn: false, promptShown: true, underway: false), .wait)
+        XCTAssertEqual(Switcher.signInWait(staleInLog: true, signedIn: true, promptShown: true, underway: false), .signedIn)
+        XCTAssertEqual(Switcher.signInWait(staleInLog: false, signedIn: false, promptShown: true, underway: false), .wait)
+        XCTAssertEqual(Switcher.signInWait(staleInLog: false, signedIn: false, promptShown: false, underway: false), .none)
     }
 }

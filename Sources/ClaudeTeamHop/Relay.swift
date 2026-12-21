@@ -145,6 +145,17 @@ enum Relay {
         return all
     }
 
+    /// The sessions still to continue after a switch: those it cut off, those whose latest turn
+    /// stopped on a usage limit (the relay reached them, but the team was out of room), and those
+    /// named by hand; none that runs now. One in both of the first two is continued for the limit:
+    /// its queued messages went with the relay before.
+    static func missed(cut: [(id: String, reason: String)], limited: [String], named: [String],
+                       running: Set<String>) -> (cut: [(id: String, reason: String)], limited: [String]) {
+        let limited = limited.filter { !running.contains($0) }
+        let left = cut.filter { !running.contains($0.id) && !limited.contains($0.id) }
+        return (adding(named.filter { !limited.contains($0) }, to: left, running: running), limited)
+    }
+
     static func makePlan(to: Team, affected: [(id: String, reason: String)], limited: [String], fromName: String,
                          relayID: String, cutAt: Date? = nil) -> Plan {
         var items: [Item] = []

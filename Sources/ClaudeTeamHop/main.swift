@@ -246,9 +246,9 @@ case "other-model":
         print("\(b.id) \(by ? "被模型周限额挡住" : "被共享额度挡住") 模型 \(Models.of(b.id, org: snap.current) ?? "?")：\(b.message.prefix(80))")
     }
     if blocked.isEmpty { print("没有被额度挡住的会话") }
-    let other = Models.id(cfg.fallbackModel ?? "Opus 5.5")
+    let other = Models.id(cfg.otherModelName)
     let back = snap.current.map { Models.backChanges(org: $0, other: other, forgetting: false) } ?? []
-    print("由本 app 换到 \(cfg.fallbackModel ?? "Opus 5.5")、等换回的会话：\(back.count) 个" + back.map { "\n  「\($0.title)」\($0.from ?? "?") → \($0.model)" }.joined())
+    print("由本 app 换到 \(cfg.otherModelName)、等换回的会话：\(back.count) 个" + back.map { "\n  「\($0.title)」\($0.from ?? "?") → \($0.model)" }.joined())
     let leaving = snap.leaveReason != nil
     let fable = snap.currentUsage?.modelPeak.map { "\($0.name) 本周 \(Int($0.utilization.rounded()))%" } ?? "读不到 Fable"
     print("不切 team 就地换回：" + (Models.backHere(snap.currentUsage, leaving: leaving, policy: cfg.policy)
@@ -274,7 +274,7 @@ case "forecast":
     print("只用 Fable：")
     show(Race.forecast(snap.usages, current: current, rate: rate, policy: cfg.policy, missing: snap.missing, pagesHere: snap.pagesHere,
                        useFreeReset: cfg.useFreeReset ?? true, now: now))
-    print("Fable 用完改用 \(cfg.fallbackModel ?? "Opus 5.5")：")
+    print("Fable 用完改用 \(cfg.otherModelName)：")
     show(Race.forecast(snap.usages, current: current, rate: rate, policy: cfg.policy, missing: snap.missing, pagesHere: snap.pagesHere,
                        useFreeReset: cfg.useFreeReset ?? true, other: Race.sharedRate(rate, cur), now: now))
 
@@ -312,11 +312,11 @@ case "relay-missed":
     // stopped (one that has moved on since no longer shows an open turn from before the change).
     guard let last = DesktopLog.lastOrgChange() else { print("Desktop 的日志里没有切换记录"); exit(1) }
     let to = cfg.team(uuid: last.to) ?? Team(name: cfg.name(of: last.to), orgUuid: last.to)
-    let hurt = Relay.adding(Array(args.dropFirst()),
-                            to: Switcher.affected(since: last.at, cutAt: last.at, from: last.from, to: last.to, logBytes: 30_000_000),
-                            running: Set(Sessions.runningNow().working.map(\.id)))
+    let missed = Relay.missed(cut: Switcher.affected(since: last.at, cutAt: last.at, from: last.from, to: last.to, logBytes: 30_000_000),
+                              limited: DesktopLog.limitBlockedSessions(), named: Array(args.dropFirst()),
+                              running: Set(Sessions.runningNow().working.map(\.id)))
     let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
-    let plan = Relay.makePlan(to: to, affected: hurt, limited: [], fromName: cfg.name(of: last.from),
+    let plan = Relay.makePlan(to: to, affected: missed.cut, limited: missed.limited, fromName: cfg.name(of: last.from),
                               relayID: f.string(from: last.at) + "-补发", cutAt: last.at)
     print("最近一次切换：\(Log.stamp(last.at)) \(cfg.name(of: last.from)) → \(to.name)")
     for s in plan.sessions { print("  \(s.title)（\(s.reason)" + (s.queued.map { "，\($0) 条排队消息" } ?? "") + "）") }

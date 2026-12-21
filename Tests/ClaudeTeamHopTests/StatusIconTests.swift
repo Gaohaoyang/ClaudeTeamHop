@@ -51,7 +51,7 @@ final class StatusIconTests: XCTestCase {
 
     func testOnceFableIsOutHereTheTooltipSaysWhatTheNumberIs() {
         let tip = PanelFill.title(state(five: 30, week: 66, fable: 100), cfg: Config.defaults, now: now).1
-        XCTAssertEqual(tip, "Team cur 已用：5 小时 30%，本周 66%，Fable 本周 100%；Fable 在这里用完了，会话用 Opus 5.5，图标显示本周的用量")
+        XCTAssertEqual(tip, "Team cur 已用：5 小时 30%，本周 66%，Fable 本周 100%；Fable 在这里用完了，会话用 Opus 5.6，图标显示本周的用量")
     }
 
     func testTheRingNeverGoesOverFull() {

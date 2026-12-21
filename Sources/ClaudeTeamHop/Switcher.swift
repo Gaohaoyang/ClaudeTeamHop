@@ -11,7 +11,7 @@ struct SwitchOptions {
     /// Use the target team's free reset as soon as Desktop is on it (the fallback when no team
     /// could be switched to as it was; see `Policy.resetFallback`).
     var resetThere = false
-    /// Go on with this model ("claude-opus-5-5") on the target team: no team has room for the
+    /// Go on with this model ("claude-opus-5-6") on the target team: no team has room for the
     /// models named in `modelNames` (Fable). The relay moves the sessions on one of them, or
     /// stopped by its week, to it first.
     var otherModel: String?
@@ -268,16 +268,23 @@ enum Switcher {
             Log.info("\(team.name) 的 \(u.modelPeak?.name ?? "Fable") 周额度不够（或读不到），\(moved.count) 个换到别的模型的会话先不换回")
             return []
         }
-        return Models.backChanges(org: org, other: Models.id(cfg.fallbackModel ?? "Opus 5.5"))
+        return Models.backChanges(org: org, other: Models.id(cfg.otherModelName))
     }
 
     enum SignInWait: Equatable { case none, wait, signedIn }
 
     /// Whether the relay waits for the user to sign in again: only while Desktop shows a prompt
-    /// for it, whatever its log says.
-    static func signInWait(staleInLog: Bool, signedIn: Bool, promptShown: Bool) -> SignInWait {
+    /// for it, whatever its log says, or the sign-in that prompt opened is under way.
+    static func signInWait(staleInLog: Bool, signedIn: Bool, promptShown: Bool, underway: Bool) -> SignInWait {
         if signedIn { return .signedIn }
-        return promptShown ? .wait : .none
+        return promptShown || underway ? .wait : .none
+    }
+
+    /// Whether Desktop is in the middle of a sign-in, by its log: at the login page or in the
+    /// browser window for it, and not out of those pages yet.
+    static func signInUnderway(_ lines: [String]) -> Bool {
+        let last = lines.last { $0.contains("[signin] window") || $0.contains("[Auth] Starting ASWebAuth") }
+        return last.map { !$0.contains("left the sign in pages") } ?? false
     }
 
     /// Desktop first, then Chrome, then the relay. Every step is checked against Desktop's log
@@ -285,6 +292,7 @@ enum Switcher {
     static func run(to target: Team, cfg inCfg: Config, options: SwitchOptions = SwitchOptions()) -> SwitchReport {
         var cfg = inCfg
         var team = target
+        var options = options
         let t0 = Date()
         let fromOrg = DesktopLog.currentOrg()
         let fromName = cfg.name(of: fromOrg)
@@ -414,9 +422,10 @@ enum Switcher {
         var signIn = "不需要"
         if switched, let org = team.orgUuid {
             let signedIn = { DesktopLog.lines(since: t0).contains { $0.contains("obtained new token for orgId=\(org)") } }
+            let underway = { signInUnderway(DesktopLog.lines(since: t0)) }
             let stale = DesktopLog.lines(since: t0).contains { $0.contains("session_stale_relogin") }
             let first = waitFor(stale ? 8 : 1, every: 1) { () -> SignInWait? in
-                let w = signInWait(staleInLog: stale, signedIn: signedIn(), promptShown: Desktop.signInShown())
+                let w = signInWait(staleInLog: stale, signedIn: signedIn(), promptShown: Desktop.signInShown(), underway: underway())
                 return w == .none ? nil : w
             } ?? .none
             switch first {
@@ -433,15 +442,17 @@ enum Switcher {
                        "\(team.name) 要你重新登录一次：点 Desktop 里的「Sign in again」。登录后我再让被打断的会话继续。")
                 Desktop.app?.activate(options: [.activateAllWindows])
                 let t = Date()
-                // Until the sign-in is done, or the prompt has been gone a while (a toast goes
-                // away by itself; Desktop holds typed messages until the sign-in).
+                // Until the sign-in is done, or the prompt has been gone a while with no sign-in
+                // under way (a toast goes away by itself; Desktop holds typed messages until the
+                // sign-in). Clicking the prompt takes it away too, and the sign-in in the browser
+                // comes after that (12-21: given up on 4 seconds before it was done).
                 var goneSince: Date?
                 let ok = waitFor(600, every: 2) { () -> Bool? in
                     if signedIn() { return true }
-                    if Desktop.signInShown() { goneSince = nil; return nil }
+                    if underway() || Desktop.signInShown() { goneSince = nil; return nil }
                     let since = goneSince ?? Date()
                     goneSince = since
-                    return Date().timeIntervalSince(since) >= 10 ? false : nil
+                    return Date().timeIntervalSince(since) >= 20 ? false : nil
                 }
                 let secs = Int(Date().timeIntervalSince(t))
                 signIn = ok == true ? "等你重新登录（\(secs / 60)m\(secs % 60)s）"
@@ -455,7 +466,18 @@ enum Switcher {
         var reset: String?
         if usesResetThere(options, desktopOk: desktopOk, desktopOn: DesktopLog.currentOrg(), target: team.orgUuid),
            let org = team.orgUuid {
-            reset = Reset.run(org: org, name: team.name, policy: cfg.policy).text
+            let r = Reset.run(org: org, name: team.name, policy: cfg.policy)
+            reset = r.text
+            // Without the reset, sessions told to go on with Fable there stop at once on its
+            // limit. The other model can go on when only Fable's week is out.
+            if r.outcome != .done, options.otherModel == nil {
+                let names = cfg.policy.modelsOutAlone(Usage.usage(orgUuid: org, name: team.name))
+                if !names.isEmpty {
+                    options.otherModel = Models.id(cfg.otherModelName)
+                    options.modelNames = names
+                    Log.info("\(team.name) 的 \(names.joined(separator: "、")) 周额度用完了、又没重置成：会话换成 \(cfg.otherModelName) 后再继续")
+                }
+            }
         } else if options.resetThere {
             reset = "没用：Desktop 不在 \(team.name)"
         }

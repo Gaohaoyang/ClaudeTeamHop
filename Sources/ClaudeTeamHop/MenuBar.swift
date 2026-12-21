@@ -42,7 +42,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var reset: ResetGrant?
         /// A switch to the fallback team, whose free reset is used as soon as Desktop is on it.
         var resetThere = false
-        /// A switch for the other model (Opus 5.5): no team has room for these models (Fable),
+        /// A switch for the other model (Opus 5.6): no team has room for these models (Fable),
         /// and the relay moves the sessions on them to it.
         var otherModel: [String]? = nil
     }
@@ -258,7 +258,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // No team for the model with a week of its own (Fable): go on with the other one
             // (the user chose this on 12-17), where Desktop is or on the best team for it.
             let names = snap.modelNames
-            let otherName = cfg.fallbackModel ?? "Opus 5.5"
+            let otherName = cfg.otherModelName
             switch snap.otherStep(cfg.policy) {
             case .stay:
                 continueOnOther(cfg, names: names)
@@ -354,7 +354,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                     }
                     self.doSwitch(p.team, label: "自动切换（\(p.reason)）",
                                   trigger: "自动：\(p.reason)，到了切换阈值" + (p.resetThere ? "；没有直接能切的 team，切过去后用它的免费重置" : "")
-                                      + (p.otherModel.map { "；所有 team 的 \($0.joined(separator: "、")) 都用完了，改用 \(cfg.fallbackModel ?? "Opus 5.5")" } ?? "")
+                                      + (p.otherModel.map { "；所有 team 的 \($0.joined(separator: "、")) 都用完了，改用 \(cfg.otherModelName)" } ?? "")
                                       + (note.map { "；\($0)" } ?? ""),
                                   resetThere: p.resetThere, otherModel: p.otherModel)
                 case .wait:
@@ -430,13 +430,13 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     /// No team has room for the model with a week of its own (Fable), and the team in use has
     /// room in its 5 hours and whole week: no switch. The sessions that model's week stopped
-    /// are moved to the other model (Opus 5.5) and continued. Each is tried once in half an hour.
+    /// are moved to the other model (Opus 5.6) and continued. Each is tried once in half an hour.
     private func continueOnOther(_ cfg: Config, names: [String]) {
         guard !otherChecking, !busy else { return }
         otherChecking = true
         let now = Date()
         let tried = Set(otherTried.filter { now.timeIntervalSince($0.value) < 30 * 60 }.keys)
-        let other = Models.id(cfg.fallbackModel ?? "Opus 5.5"), otherName = cfg.fallbackModel ?? "Opus 5.5"
+        let other = Models.id(cfg.otherModelName), otherName = cfg.otherModelName
         DispatchQueue.global(qos: .utility).async {
             let org = DesktopLog.currentOrg()
             let ids = DesktopLog.limitBlocked().filter { DesktopLog.byModel($0.message, models: names) && !tried.contains($0.id) }.map(\.id)
@@ -476,7 +476,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         backChecking = true
         let now = Date()
         let tried = Set(backTried.filter { now.timeIntervalSince($0.value) < 30 * 60 }.keys)
-        let other = Models.id(cfg.fallbackModel ?? "Opus 5.5"), otherName = cfg.fallbackModel ?? "Opus 5.5"
+        let other = Models.id(cfg.otherModelName), otherName = cfg.otherModelName
         let here = cfg.name(of: org)
         let fable = snap.currentUsage?.modelPeak.map { "\($0.name) 本周 \(Int($0.utilization.rounded()))%" } ?? ""
         DispatchQueue.global(qos: .utility).async {
@@ -567,7 +567,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         options.trigger = trigger
         options.resetThere = resetThere
         if let names = otherModel {
-            options.otherModel = Models.id(cfg.fallbackModel ?? "Opus 5.5")
+            options.otherModel = Models.id(cfg.otherModelName)
             options.modelNames = names
         }
         handoffOrg = team.orgUuid
@@ -664,7 +664,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         st.pending = pending.map { p in
             PendingView(team: p.team.name, org: p.team.orgUuid, fireAt: p.fireAt, reason: p.reason, waitingSince: p.waitingSince,
                         running: p.running.map(\.title), reset: p.reset != nil, resetThere: p.resetThere,
-                        otherModel: p.otherModel == nil ? nil : (Config.load().fallbackModel ?? "Opus 5.5"))
+                        otherModel: p.otherModel == nil ? nil : Config.load().otherModelName)
         }
         st.busy = busy
         st.resetting = resetting
