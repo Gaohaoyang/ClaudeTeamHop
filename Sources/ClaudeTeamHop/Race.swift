@@ -238,6 +238,31 @@ enum Race {
         return (max(0, last.five - first.five) / hours, max(0, last.week - first.week) / hours)
     }
 
+    /// The pace measured just before the current run began (a 5-hour reset on this team, or the
+    /// switch to it), for the minutes until the current run has measured its own: the user works
+    /// at the same pace across a reset or a switch. Nil once the current run has a rate, and when
+    /// the run before ended more than `within` ago.
+    static func carried(_ samples: [UsageSample], org: String, now: Date, minSpan: TimeInterval = 600,
+                        window: TimeInterval = 3600, within: TimeInterval = 3600) -> (five: Double, week: Double)? {
+        guard rate(samples, org: org, now: now, minSpan: minSpan, window: window) == nil else { return nil }
+        var runs: [[UsageSample]] = []
+        for s in samples.sorted(by: { $0.at < $1.at }) where s.at <= now {
+            if let last = runs.last?.last, s.org == last.org, s.five >= last.five - 1 {
+                runs[runs.count - 1].append(s)
+            } else {
+                runs.append([s])
+            }
+        }
+        if runs.last?.last?.org == org { runs.removeLast() }
+        guard let before = runs.last, let end = before.last, now.timeIntervalSince(end.at) <= within else { return nil }
+        let run = before.filter { end.at.timeIntervalSince($0.at) <= window }
+        guard let first = run.first else { return nil }
+        let span = end.at.timeIntervalSince(first.at)
+        guard span >= minSpan else { return nil }
+        let hours = span / 3600
+        return (max(0, end.five - first.five) / hours, max(0, end.week - first.week) / hours)
+    }
+
     /// The average since each window started: the rate to go by until samples have measured one.
     /// The week is the tighter one (a model's own when it is used more).
     static func windowRate(_ u: OrgUsage, now: Date) -> (five: Double, week: Double)? {

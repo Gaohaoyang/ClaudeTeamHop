@@ -54,7 +54,12 @@ enum PanelFill {
 
         let cur = snap?.currentUsage
         let measured = cur.flatMap { Race.rate(s.samples, org: $0.orgUuid, now: now) }
-        let rate = measured ?? cur.flatMap { $0.error == nil ? Race.windowRate($0, now: now) : nil }
+        let average = measured == nil ? cur.flatMap { $0.error == nil ? Race.windowRate($0, now: now) : nil } : nil
+        // In the first minutes after a 5-hour reset or a switch to a team whose 5 hours had not
+        // started there is neither, and the pace measured just before goes on (the panel used to
+        // be blank for those 10 minutes).
+        let carried = measured == nil && average == nil ? cur.flatMap { Race.carried(s.samples, org: $0.orgUuid, now: now) } : nil
+        let rate = measured ?? average ?? carried
         let auto = cfg.autoSwitch ?? true
         // Why the team in use is to be left, worded in the panel's language (the snapshot's was
         // worded when it was read).
@@ -301,6 +306,9 @@ enum PanelFill {
                 planNote = L("最近没有用量", "No recent usage")
             } else if measured != nil {
                 planNote = L("按最近的速度估算：5 小时额度每小时用 \(per)%", "Estimated from the recent pace: \(per)% of the 5-hour limit per hour")
+            } else if carried != nil {
+                planNote = L("按重置或切换前的速度估算：5 小时额度每小时用 \(per)%",
+                             "Estimated from the pace before the reset or switch: \(per)% of the 5-hour limit per hour")
             } else {
                 planNote = L("按这个 5 小时窗口的平均速度估算：每小时用 \(per)%", "Estimated from this 5-hour window's average: \(per)% per hour")
             }

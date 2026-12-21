@@ -26,7 +26,8 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   now and then. Nothing is cut short: long names and lists wrap, and on a screen too short for
   the whole panel it scrolls. Click a team to switch to it
   (after a confirmation). The pace is measured from the last hour of usage readings, or taken
-  as the window's average until there are enough. The panel is ink on paper in light and dark
+  as the window's average until there are enough. In the first minutes after a 5-hour reset or
+  a switch, when there is neither, the pace measured just before (within the hour) goes on. The panel is ink on paper in light and dark
   mode; color is kept for how much of a limit is used (sage, ochre from 70%, clay from 90%).
 
   ![The panel, with made-up teams](docs/panel.png)

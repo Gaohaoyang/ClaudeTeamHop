@@ -264,7 +264,7 @@ case "forecast":
     let now = Date()
     guard let current = snap.current, let cur = snap.currentUsage, cur.error == nil else { print("读不到当前 team 的用量"); exit(1) }
     let samples = MenuBarApp.loadSamples()
-    guard let rate = Race.rate(samples, org: current, now: now) ?? Race.windowRate(cur, now: now) else { print("还没有速度可估"); exit(1) }
+    guard let rate = Race.rate(samples, org: current, now: now) ?? Race.windowRate(cur, now: now) ?? Race.carried(samples, org: current, now: now) else { print("还没有速度可估"); exit(1) }
     print(String(format: "速度：5 小时每小时 %.1f%%，周每小时 %.2f%%", rate.five, rate.week))
     func show(_ f: Forecast) {
         for l in f.legs {
