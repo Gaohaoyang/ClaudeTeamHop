@@ -322,7 +322,12 @@ case "relay-missed":
     for s in plan.sessions { print("  \(s.title)（\(s.reason)" + (s.queued.map { "，\($0) 条排队消息" } ?? "") + "）") }
     if plan.sessions.isEmpty { print("没有还停着的会话"); exit(0) }
     if args.contains("--dry-run") { exit(0) }
+    if let held = HeldRelay.load(), held.step(currentOrg: last.to, lines: Approval.log(since: held.since)) == .wait {
+        print("Desktop 还在等你点「Approve Claude」确认，现在打不开会话；点完后会自动让它们继续")
+        exit(1)
+    }
     writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-\(f.string(from: last.at))-missed.json"))
+    HeldRelay.clear()  // these are the same sessions
     let result = Relay.deliver(plan)
     Log.info("补发接力（\(Log.stamp(last.at)) 那次切换）：\(result)")
     print(result)

@@ -299,6 +299,8 @@ enum Switcher {
         Log.info("开始切换：\(fromName) → \(team.name)｜原因：\(options.trigger)")
         let blocked = DesktopLog.limitBlocked()
         let limited = blocked.map(\.id)
+        // Sessions an earlier switch has not continued yet: they go on where this one lands.
+        let held = HeldRelay.load()
         var switched = false
         var sessionSync = "未同步"
 
@@ -462,6 +464,23 @@ enum Switcher {
             }
         }
 
+        // 2b'. The approval Desktop may ask for on the new team (`Approval`). It is often over
+        // within seconds (12-15: twice), so only one that stays is worth a word.
+        if switched, let org = team.orgUuid {
+            let given = { Approval.needed(since: t0, org: org) ? nil : true }
+            if given() == nil, waitFor(10, every: 1, given) == nil {
+                Log.info("确认：Desktop 在等你点「Approve Claude」窗口，点之前打不开会话；最多先等 10 分钟")
+                notify("ClaudeTeamHop · 要你在 Desktop 里点一下确认",
+                       "Desktop 弹出了「Approve Claude」窗口，你点了才能在 \(team.name) 里用会话。点完后我再让被打断的会话继续。")
+                Desktop.app?.activate(options: [.activateAllWindows])
+                let t = Date()
+                let ok = waitFor(600, every: 2, given) != nil
+                let text = ok ? "等你在 Desktop 里点了确认（\(mmss(Date().timeIntervalSince(t)))）" : "10 分钟内没点「Approve Claude」确认"
+                signIn = signIn == "不需要" ? text : signIn + "；" + text
+                Log.info("确认：\(text)")
+            }
+        }
+
         // 2c. The fallback target is at its limit: use its free reset before anyone runs there.
         var reset: String?
         if usesResetThere(options, desktopOk: desktopOk, desktopOn: DesktopLog.currentOrg(), target: team.orgUuid),
@@ -491,6 +510,10 @@ enum Switcher {
             Thread.sleep(forTimeInterval: 2)
             let cutAt = DesktopLog.lastOrgChange().map(\.at).flatMap { $0 >= t0.addingTimeInterval(-1) ? $0 : nil } ?? Date()
             affected = Switcher.affected(since: t0, cutAt: cutAt, from: fromOrg, to: team.orgUuid)
+            if desktopOk, let held {
+                affected = Relay.adding(held.leftNow().sessions.map(\.sessionId), to: affected)
+                HeldRelay.clear()
+            }
             let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
             var plan = Relay.makePlan(to: team, affected: affected, limited: desktopOk ? limited : [], fromName: fromName,
                                       relayID: f.string(from: t0), cutAt: cutAt)
@@ -501,8 +524,15 @@ enum Switcher {
                 let file = Paths.logDir.appendingPathComponent("relay-\(f.string(from: t0)).json")
                 writeJSON(plan, to: file)
                 planPath = file.path
-                Thread.sleep(forTimeInterval: restarted ? 8 : 3)  // let Desktop finish reloading its sessions
-                relay = Relay.deliver(plan)
+                if desktopOk, let org = team.orgUuid, Approval.needed(since: t0, org: org) {
+                    HeldRelay(since: cutAt, org: org, plan: plan).save()
+                    relay = "先留着：Desktop 还在等你点「Approve Claude」确认，点完后自动让 \(plan.sessions.count) 个会话继续"
+                    notify("ClaudeTeamHop · 还在等你确认",
+                           "「Approve Claude」窗口过 10 分钟会自己关掉。在 Desktop 里点 Approve 再打开它，点完后我自动让 \(plan.sessions.count) 个会话继续。")
+                } else {
+                    Thread.sleep(forTimeInterval: restarted ? 8 : 3)  // let Desktop finish reloading its sessions
+                    relay = Relay.deliver(plan)
+                }
             } else if !plan.sessions.isEmpty {
                 relay = "接力已关闭（\(plan.sessions.count) 个会话待继续）"
             }

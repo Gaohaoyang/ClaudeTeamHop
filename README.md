@@ -156,6 +156,11 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   (`session_stale_relogin`) is not enough: Desktop often goes on with another credential and
   shows nothing, and the sessions there run. Once the prompt is clicked it waits for the
   sign-in itself, until Desktop's log shows the new token or that the login page was left.
+- If Desktop puts up its "Approve Claude" window for the new team, it opens no session until you
+  have pressed it. The app says so and waits up to 10 minutes; after that it keeps the
+  "continue" messages (`held-relay.json`), also across a restart of the app, and sends them once
+  you have approved, leaving out sessions you have continued yourself. Desktop closes the window
+  after 10 minutes: press Approve in Desktop to open it again. The app never presses it for you.
 - After a switch, sessions it interrupted (or whose background tasks it stopped, or that were
   stuck on a usage limit) get a message typed into their prompt box asking them to continue,
   restart local services and monitors, and check whether their artifacts need republishing.

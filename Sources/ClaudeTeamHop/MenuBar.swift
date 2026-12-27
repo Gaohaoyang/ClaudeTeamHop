@@ -76,6 +76,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// How long to leave Chrome alone after each failed try to move it; then it gives up.
     static let followRetry: [TimeInterval] = [60, 300, 900]
 
+    /// Runs while a relay is held until the user approves Desktop on the new team (`HeldRelay`).
+    private var heldTimer: Timer?
+    private var heldChecking = false
+    static let heldEvery: TimeInterval = 10
+
     static let grace: TimeInterval = 60
     /// How often a waiting switch looks again at what is running.
     static let recheck: TimeInterval = 15
@@ -111,6 +116,58 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if cfg.launchAtLogin ?? true { setLaunchAtLogin(true) }
         refresh()
         armFollow()
+        armHeld()
+    }
+
+    // MARK: a relay held until the approval
+
+    private func armHeld() {
+        if HeldRelay.load() == nil {
+            heldTimer?.invalidate()
+            heldTimer = nil
+        } else if heldTimer == nil {
+            heldTimer = Timer.scheduledTimer(withTimeInterval: Self.heldEvery, repeats: true) { [weak self] _ in self?.checkHeld() }
+        }
+    }
+
+    private func checkHeld() {
+        guard !busy, pending == nil, !heldChecking, Desktop.app != nil, !screenLocked() else { return }
+        heldChecking = true
+        DispatchQueue.global(qos: .utility).async {
+            let held = HeldRelay.load()
+            let step = held.map { $0.step(currentOrg: DesktopLog.currentOrg(), lines: Approval.log(since: $0.since)) }
+            DispatchQueue.main.async {
+                self.heldChecking = false
+                guard let held, let step else { self.armHeld(); return }
+                guard step != .wait, !self.busy, self.pending == nil else { return }
+                HeldRelay.clear()  // before anything is sent: a message lost is better than one sent twice
+                self.armHeld()
+                if step == .deliver { self.deliverHeld(held) } else { self.dropHeld(held) }
+            }
+        }
+    }
+
+    private func deliverHeld(_ held: HeldRelay) {
+        background("让被打断的会话继续") {
+            let plan = held.leftNow()
+            guard !plan.sessions.isEmpty || plan.models?.isEmpty == false else {
+                Log.info("确认已点；被打断的会话都已经在继续了，不用再发")
+                return Words("你点了确认；被打断的会话都已经在继续了", "Approved in Desktop; the interrupted sessions had already gone on")
+            }
+            Log.info("确认已点，让留着的 \(plan.sessions.count) 个会话继续")
+            Thread.sleep(forTimeInterval: 3)  // let Desktop finish loading its sessions
+            let r = Relay.deliver(plan)
+            Log.info("确认后的接力：\(r)")
+            return Words("你点了确认，被打断的会话：\(r)", "Approved in Desktop: the interrupted sessions were told to go on (the log has the details)")
+        }
+    }
+
+    private func dropHeld(_ held: HeldRelay) {
+        let titles = held.plan.sessions.map { "「\($0.title)」" }.joined()
+        Log.info("Desktop 已经不在 \(held.plan.to)，留着的接力不发了：\(titles)")
+        lastStatus = Words("Desktop 换了 team，这些会话没有自动继续：\(titles)", "Desktop changed team: \(held.plan.sessions.count) interrupted sessions were not told to go on")
+        notify("ClaudeTeamHop · 有会话没有自动继续", String("Desktop 换了 team。要继续就在会话里说一声：\(titles)".prefix(220)))
+        updateTitle()
     }
 
     // MARK: Chrome following a switch later
@@ -199,6 +256,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self.evaluate(cfg)
                 self.schedulePoll()
                 self.armFollow()  // a switch run from the command line may have left Chrome waiting
+                self.armHeld()
             }
         }
     }
@@ -594,7 +652,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return Words(r.summary + (ok ? "｜重启 Chrome 后扩展已切好" : "｜重启 Chrome 后扩展仍未切好"),
                              ok ? "Switched to \(team.name) (Chrome restarted to follow)" : "Desktop is on \(team.name); Chrome did not follow even after a restart (the log says why)")
             }
-            return Words(r.summary, r.desktopOk && r.chromeOk ? "Switched to \(team.name)"
+            return Words(r.summary, HeldRelay.load() != nil ? "On \(team.name): press Approve in Desktop, then the interrupted sessions go on"
+                         : r.desktopOk && r.chromeOk ? "Switched to \(team.name)"
                          : r.desktopOk ? "Desktop is on \(team.name); Chrome has not followed yet (the log says why)"
                          : "The switch to \(team.name) did not finish (the log says why)")
         }
@@ -745,6 +804,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 notify("ClaudeTeamHop · \(label)", String(result.zh.prefix(220)))
                 self.refresh()
                 self.armFollow()
+                self.armHeld()
             }
         }
     }
