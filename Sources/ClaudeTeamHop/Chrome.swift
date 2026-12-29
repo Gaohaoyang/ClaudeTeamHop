@@ -13,15 +13,26 @@ enum Chrome {
     /// value equals "<its current org>/<account>").
     static let followSeedOrg = "00000000-0000-4000-8000-000000000000"
 
-    /// The user's own Chrome. Automation tools start extra Chrome processes with the same
-    /// bundle id but their own --user-data-dir; skip those.
+    /// The user's own Chrome, nil when only other ones run. Automation tools start extra Chrome
+    /// processes with the same bundle id; those must not be driven or quit.
     static var app: NSRunningApplication? {
         let all = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
-        if all.count <= 1 { return all.first }
-        return all.first { a in
-            let cmd = run("/bin/ps", ["-o", "command=", "-p", "\(a.processIdentifier)"], timeout: 5).out
-            return !cmd.contains("--user-data-dir") && !cmd.contains("--remote-debugging")
-        } ?? all.first
+        let commands = all.map { run("/bin/ps", ["-ww", "-o", "command=", "-p", "\($0.processIdentifier)"], timeout: 5).out }
+        return usersIndex(among: commands).map { all[$0] }
+    }
+
+    static func usersIndex(among commands: [String]) -> Int? { commands.firstIndex(where: isUsers) }
+
+    /// An automated Chrome is headless, takes a debugger or has a data folder of its own.
+    static func isUsers(command: String) -> Bool {
+        !["--user-data-dir", "--remote-debugging", "--headless"].contains { command.contains($0) }
+    }
+
+    /// `-n`: without it `open` takes any running Chrome, an automated one too, for the app being
+    /// open already, drops the arguments and starts nothing. With the user's own Chrome running,
+    /// the new process hands over to it and exits.
+    static func openArguments(_ more: [String], profile: String) -> [String] {
+        ["-n", "-a", "Google Chrome", "--args", "--profile-directory=\(profile)"] + more
     }
 
     struct ExtensionState {
@@ -56,7 +67,7 @@ enum Chrome {
             // A second launch hands the URL to the running Chrome and exits.
             run(binary, ["--profile-directory=\(cfg.profile)", "--new-window", url], timeout: 20)
         } else {
-            run("/usr/bin/open", ["-a", "Google Chrome", "--args", "--profile-directory=\(cfg.profile)", "--new-window", url], timeout: 20)
+            run("/usr/bin/open", openArguments(["--new-window", url], profile: cfg.profile), timeout: 20)
         }
     }
 
@@ -120,7 +131,7 @@ enum Chrome {
     }
 
     static func relaunch(_ cfg: Config) {
-        run("/usr/bin/open", ["-a", "Google Chrome", "--args", "--restore-last-session", "--profile-directory=\(cfg.profile)"], timeout: 20)
+        run("/usr/bin/open", openArguments(["--restore-last-session"], profile: cfg.profile), timeout: 20)
     }
 
     static func backupStorage(_ cfg: Config) {
@@ -138,6 +149,7 @@ enum Chrome {
         backupStorage(cfg)
         let ok = Helper.write(cfg, folder: Paths.extensionStorage(profile: cfg.profile), set: set, delete: delete)
         relaunch(cfg)
+        if waitFor(20, { app }) == nil { Log.info("Chrome 退出后没有重新打开，请手动打开它") }
         return ok
     }
 
