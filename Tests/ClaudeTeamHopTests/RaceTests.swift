@@ -177,8 +177,9 @@ final class RaceTests: XCTestCase {
         XCTAssertEqual(f.legs.map(\.org), ["cur", "b", "cur"])
     }
 
+    /// Among teams used about evenly.
     func testFewerMissingConnectorsGetTheBatonFirst() {
-        let usages = [team("cur", five: 60), team("b", five: 0, week: 10), team("c", five: 0, week: 40)]
+        let usages = [team("cur", five: 60), team("b", five: 0, week: 10), team("c", five: 0, week: 25)]
         let f = Race.forecast(usages, current: "cur", rate: (five: 30, week: 0), policy: policy, missing: ["b": ["Hex"]], now: now, horizon: 2 * hour)
         XCTAssertEqual(f.legs.map(\.org), ["cur", "c"])
     }

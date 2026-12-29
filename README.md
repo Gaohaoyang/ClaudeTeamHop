@@ -94,6 +94,8 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   weekly limit, after a 60-second notice that can be cancelled from the panel. A model's own
   weekly limit counts as a weekly limit: a team whose Fable week is used up is left even when
   its whole week is far from full, and a team is switched to only when both weeks have room.
+  The teams are used evenly: the next one is the team that has used the least of its week.
+  Among teams within 20 points of it, the one with the fewest core connectors missing is picked.
   When the team menu (in Desktop or in Chrome) closes before the target could be pressed (a
   click anywhere closes it), or opens without its list of teams, it is opened again, three
   times in all; only a list of teams without the target counts as the team not being there. A

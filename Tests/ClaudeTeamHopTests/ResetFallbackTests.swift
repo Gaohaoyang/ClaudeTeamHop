@@ -53,10 +53,13 @@ final class ResetFallbackTests: XCTestCase {
         XCTAssertNil(policy.resetFallback([team("e2", five: 100, week: 18, reset: true, error: "HTTP 500")], current: "cur", missing: [:]))
     }
 
-    func testFewerMissingConnectorsFirstThenMoreOfTheWeekLeft() {
+    /// As for a switch without a reset: the week first, the connectors among teams about even.
+    func testMoreOfTheWeekLeftFirstThenFewerMissingConnectors() {
         let a = team("a", five: 100, week: 30, reset: true), b = team("b", five: 100, week: 10, reset: true)
+        let c = team("c", five: 100, week: 25, reset: true)
         XCTAssertEqual(policy.resetFallback([a, b], current: "cur", missing: [:])?.orgUuid, "b")
-        XCTAssertEqual(policy.resetFallback([a, b], current: "cur", missing: ["b": ["Hex"]])?.orgUuid, "a")
+        XCTAssertEqual(policy.resetFallback([a, b], current: "cur", missing: ["b": ["Hex"]])?.orgUuid, "b")
+        XCTAssertEqual(policy.resetFallback([c, b], current: "cur", missing: ["b": ["Hex"]])?.orgUuid, "c")
     }
 
     func testTheThresholdLineSaysTheSwitchAndTheResetThere() {

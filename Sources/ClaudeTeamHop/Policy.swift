@@ -35,7 +35,7 @@ struct Policy {
     }
 
     var summary: String {
-        "5 小时到 \(Int(fiveHourSwitchAt))% 或周用量（整周或单个模型如 Fable 的周限额）到 \(Int(weeklySwitchAt))% 时切走；只切到 5 小时 < \(Int(targetFiveHourMax))%、周 < \(Int(targetWeeklyMax))% 的 team"
+        "5 小时到 \(Int(fiveHourSwitchAt))% 或周用量（整周或单个模型如 Fable 的周限额）到 \(Int(weeklySwitchAt))% 时切走；只切到 5 小时 < \(Int(targetFiveHourMax))%、周 < \(Int(targetWeeklyMax))% 的 team；先选周用量最少的，相差不到 \(Int(Policy.evenWithin)) 个百分点时选缺 connector 最少的"
     }
 
     /// Why the current team should be left, or nil.
@@ -77,9 +77,13 @@ struct Policy {
         u.error == nil && (u.fiveHour?.utilization ?? 0) < targetFiveHourMax && u.weeklyPeak < targetWeeklyMax
     }
 
-    /// Best team to move to: core connectors signed in first, then the most weekly headroom
-    /// (weekly is the scarce budget; the tighter of the whole week and a model's own week), then
-    /// 5-hour usage, then the earlier 5-hour reset.
+    /// Teams whose weeks are used within this many points of each other count as used evenly.
+    static let evenWithin: Double = 20
+
+    /// Best team to move to. The teams are to be used evenly, so the week comes first (the
+    /// tighter of the whole week and a model's own): only the teams within `evenWithin` points of
+    /// the least used one are in question. Among them: core connectors signed in, then the week,
+    /// then 5-hour usage, then the earlier 5-hour reset.
     /// Among teams about as good as that one (same connectors, weekly within 10 points, 5-hour
     /// within 15), the one that already holds more of the pages in use wins: sessions there can
     /// go on updating their pages instead of publishing new copies.
@@ -93,7 +97,9 @@ struct Policy {
             if abs(fa - fb) > 1 { return fa < fb }
             return (a.fiveHour?.resetsAt ?? .distantFuture) < (b.fiveHour?.resetsAt ?? .distantFuture)
         }
-        let candidates = usages.filter { $0.orgUuid != current && eligible($0) }.sorted(by: better)
+        let usable = usages.filter { $0.orgUuid != current && eligible($0) }
+        let least = usable.map(\.weeklyPeak).min() ?? 0
+        let candidates = usable.filter { $0.weeklyPeak < least + Policy.evenWithin }.sorted(by: better)
         guard let top = candidates.first else { return nil }
         let close = candidates.filter { c in
             (missing[c.orgUuid]?.count ?? 0) == (missing[top.orgUuid]?.count ?? 0)

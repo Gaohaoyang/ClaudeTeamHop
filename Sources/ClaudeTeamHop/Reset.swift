@@ -101,9 +101,10 @@ extension Policy {
 
 extension Policy {
     /// When no team can be switched to as it is: the team whose free reset, used right after
-    /// switching there, would make it one. Fewer missing core connectors first, then the most
-    /// of the week left after the reset, then the emptier 5 hours. The current team is not one:
-    /// its own reset is what the threshold uses first.
+    /// switching there, would make it one. Picked as `best` picks: among the teams whose week
+    /// after the reset is within `evenWithin` points of the least used one, fewer missing core
+    /// connectors first, then the week, then the emptier 5 hours. The current team is not one: its
+    /// own reset is what the threshold uses first.
     func resetFallback(_ usages: [OrgUsage], current: String?, missing: [String: [String]]) -> ResetFallback? {
         let options = usages.compactMap { u -> (fb: ResetFallback, missing: Int, week: Double)? in
             guard u.orgUuid != current, u.error == nil, case .use(let g, let five, let weekly) = resetVerdict(u) else { return nil }
@@ -112,7 +113,8 @@ extension Policy {
             return (ResetFallback(orgUuid: u.orgUuid, name: u.name, grant: g, fiveHourAfter: five, weeklyAfter: weekly),
                     missing[u.orgUuid]?.count ?? 0, max(weekly, model))
         }
-        return options.min { a, b in
+        let least = options.map(\.week).min() ?? 0
+        return options.filter { $0.week < least + Policy.evenWithin }.min { a, b in
             if a.missing != b.missing { return a.missing < b.missing }
             if abs(a.week - b.week) > 1 { return a.week < b.week }
             return a.fb.fiveHourAfter < b.fb.fiveHourAfter
