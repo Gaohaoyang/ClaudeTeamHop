@@ -53,6 +53,13 @@ enum Sessions {
 
     static var root: URL { Paths.desktopData.appendingPathComponent("claude-code-sessions") }
 
+    /// Whether a session's record shows a message or a turn after `at`.
+    static func movedOn(_ rec: [String: Any]?, since at: Date) -> Bool {
+        ["turnOpenAt", "latestUserFrameAt", "lastTurnEdgeAt"].contains {
+            ((rec?[$0] as? NSNumber)?.doubleValue ?? 0) / 1000 > at.timeIntervalSince1970
+        }
+    }
+
     /// Sessions whose turn was still open when an org change landed at `at` and that have not
     /// run since. Desktop keeps `turnOpenAt` in a session's record only while a turn is running,
     /// and an org change stops the session without closing the turn. The record in the org
@@ -73,9 +80,7 @@ enum Sessions {
                     guard modified(url) >= at.addingTimeInterval(-86_400), let rec = readJSON(url),
                           (rec["isArchived"] as? Bool) != true else { continue }
                     let id = String(name.dropLast(5))
-                    if org == to, ["turnOpenAt", "latestUserFrameAt", "lastTurnEdgeAt"].contains(where: { (time(rec, $0) ?? .distantPast) > at }) {
-                        movedOn.insert(id)
-                    }
+                    if org == to, Sessions.movedOn(rec, since: at) { movedOn.insert(id) }
                     if let opened = time(rec, "turnOpenAt"), opened <= at, opened >= at.addingTimeInterval(-86_400), !cut.contains(id) {
                         cut.append(id)
                     }

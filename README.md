@@ -167,7 +167,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   stuck on a usage limit) get a message typed into their prompt box asking them to continue,
   restart local services and monitors, and check whether their artifacts need republishing.
   A session counts as interrupted when its record still shows a turn that was open when the
-  switch landed. Messages you had sent it that were still waiting in its queue are lost with
+  switch landed. Sessions that were idle but had a timer set (a scheduled job, or the next
+  round of a `/loop`) are opened with a message too: the switch stops their timers, and Claude
+  Code brings them back only when the session opens. The message says not to set them up again. Messages you had sent it that were still waiting in its queue are lost with
   the turn, so they are added to the "continue" message.
   It checks each message reached the session's transcript.
 - **Pages (artifacts) across teams.** A page belongs to the team it was published in; from

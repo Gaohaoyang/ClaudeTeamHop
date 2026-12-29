@@ -58,6 +58,12 @@ enum Relay {
 
     /// `pages` is what the session should do about the pages it published (`Artifacts.advice`).
     static func message(from: String, to: String, reason: String, pages: String) -> String {
+        // Claude Code brings a session's timers back when it opens; setting them again doubles them.
+        let timers = "先用 CronList 看一眼，还在就不要重建，没有了再按原来的设置建"
+        if reason == "timers" {
+            return "【Team 切换】刚刚从 \(from) 切到了 \(to)，你设的定时任务随切换停了一会儿。会话重新打开后它们会自己恢复：\(timers)。"
+                + "停着的时候错过的那一轮现在补一次，已经做完的事不用重做。\n" + pages
+        }
         let why: String
         switch reason {
         case "limit": why = "你之前因为额度用完停下了，现在换到了有额度的 team"
@@ -65,7 +71,7 @@ enum Relay {
         default: why = "你上一轮在切换时被中断了"
         }
         var text = "【Team 切换】刚刚从 \(from) 切到了 \(to)，\(why)。请沿着刚才的内容继续。"
-        text += "你之前在后台跑的东西都随切换停掉了：本地服务（dev server、预览服务器等）请重新启动，监控、轮询、/loop、定时检查请按原来的设置重新打开。\n"
+        text += "你之前在后台跑的东西都随切换停掉了：本地服务（dev server、预览服务器等）请重新启动，后台跑着的监控和轮询请按原来的设置重新打开。定时任务会自己恢复：\(timers)。\n"
         text += pages
         return text
     }

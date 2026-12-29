@@ -365,6 +365,18 @@ enum DesktopLog {
         return out
     }
 
+    /// Sessions whose process ended with the org change at `at`: the change closes every session
+    /// that was open, busy or not, within a few seconds.
+    static func closedSessions(in lines: [String], at: Date) -> [String] {
+        var out: [String] = []
+        for line in lines {
+            guard let g = groups(#"Session (local_[0-9a-f-]+) query iterator completed"#, line), !out.contains(g[1]),
+                  let t = date(line), t >= at.addingTimeInterval(-1), t <= at.addingTimeInterval(10) else { continue }
+            out.append(g[1])
+        }
+        return out
+    }
+
     /// Sessions whose latest cycle in the last `hours` ended on a usage limit and that have not
     /// had a healthy cycle since.
     static func limitBlockedSessions(hours: Double = 6) -> [String] {

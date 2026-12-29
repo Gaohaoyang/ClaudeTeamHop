@@ -196,15 +196,27 @@ enum Switcher {
         Log.info("Chrome：\(text)")
     }
 
-    /// Every session an org change hurt: the ones Desktop's log names, plus the ones whose
-    /// record still shows a turn that was open when the change landed.
+    /// Every session an org change hurt: the ones Desktop's log names, the ones whose record
+    /// still shows a turn that was open when the change landed, and the ones with a timer set.
     static func affected(since: Date, cutAt: Date, from: String?, to: String?, logBytes: Int = 6_000_000) -> [(id: String, reason: String)] {
         var out = DesktopLog.affectedSessions(since: since, bytes: logBytes)
         for id in Sessions.openTurns(from: from, to: to, at: cutAt.addingTimeInterval(1)) {
             if let i = out.firstIndex(where: { $0.id == id }) { out[i].reason = "interrupted" }
             else { out.append((id, "interrupted")) }
         }
-        return out
+        let closed = DesktopLog.closedSessions(in: DesktopLog.lines(since: since, bytes: logBytes), at: cutAt)
+        return adding(timersOf: closed, to: out) { id in
+            let rec = Relay.sessionRecord(id, preferOrg: to ?? "")
+            return !Sessions.movedOn(rec, since: cutAt.addingTimeInterval(1))
+                && Timers.pending(transcript: Relay.transcriptPath(rec), at: cutAt)
+        }
+    }
+
+    /// Adds the sessions the change closed that had a timer still to come (`Timers`): nothing of
+    /// theirs was cut off, but the timer stands still until the session is opened again.
+    static func adding(timersOf closed: [String], to found: [(id: String, reason: String)],
+                       pending: (String) -> Bool) -> [(id: String, reason: String)] {
+        found + closed.filter { id in !found.contains { $0.id == id } && pending(id) }.map { (id: $0, reason: "timers") }
     }
 
     static func status(_ cfg: Config) -> String {
