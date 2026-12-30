@@ -72,9 +72,9 @@ final class ModelLimitTests: XCTestCase {
     /// still serves: the switch waits for it as for any running turn. (12-15: the first switch
     /// for a used-up Fable week cut two such turns off at once.)
     func testAUsedUpModelWeekDoesNotStopTheWaitForRunningTurns() {
-        XCTAssertEqual(policy.idleVerdict(running: 1, waited: 0, usage: team(fable: 100)), .wait)
-        XCTAssertEqual(policy.idleVerdict(running: 1, waited: 0, usage: team(weekly: 97, fable: 100)),
-                       .go(note: "用量到 97%，不再等，还有 1 个会话在跑"))
+        XCTAssertEqual(policy.idleVerdict(running: ["a"], waited: 0, usage: team(fable: 100)), .wait)
+        XCTAssertEqual(policy.idleVerdict(running: ["a"], waited: 0, usage: team(weekly: 97, fable: 100)),
+                       .go(note: "用量到 97%，不再等，还有 1 个会话在跑：「a」"))
     }
 
     /// The launch reset refills the Fable allowance ("seven_day_overage_included").

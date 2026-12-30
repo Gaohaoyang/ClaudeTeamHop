@@ -43,7 +43,7 @@ private func filled(_ st: PanelState, cfg: Config = .defaults) -> PanelModel {
 /// Every text of the panel, for looking at them all at once.
 private func texts(_ m: PanelModel) -> [String] {
     [m.headline, m.subline, m.status, m.updated, m.planNote, m.planEnd, m.fallback, m.fallbackDetail, m.fallbackHelp]
-        + [m.banner?.text, m.banner?.detail].compactMap { $0 }
+        + [m.banner?.text, m.banner?.detail].compactMap { $0 } + (m.banner?.sessions ?? [])
         + m.steps.flatMap { [$0.time, $0.text, $0.away, $0.why] }
         + m.rows.flatMap { [$0.detail] + $0.bars.flatMap { [$0.label, $0.resets, $0.help] } }
 }

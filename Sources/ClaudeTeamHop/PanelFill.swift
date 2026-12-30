@@ -212,10 +212,9 @@ enum PanelFill {
         if let p = s.pending, !s.busy {
             let reason = cur.flatMap { policy.leaveReason($0) } ?? p.reason
             if let since = p.waitingSince {
-                let names = p.running.map { L("「\($0)」", "“\($0)”") }.joined(separator: L("", " "))
                 m.banner = Banner(text: L("等会话结束再切到 \(p.team)（已等 \(mmss(now.timeIntervalSince(since)))）",
                                           "Waiting for sessions to finish, then switching to \(p.team) (waited \(mmss(now.timeIntervalSince(since))))"),
-                                  detail: names, switchNow: true)
+                                  sessions: p.running, switchNow: true)
             } else {
                 let left = max(0, Int(p.fireAt.timeIntervalSince(now)))
                 let what = p.reset ? L("用掉 \(p.team) 的一次免费重置", "use \(p.team)'s free reset")
@@ -501,7 +500,7 @@ enum PanelDemo {
         st.samples = [UsageSample(at: now.addingTimeInterval(-50 * 60), org: "demo-Atlas", five: 40, week: 34.6),
                       UsageSample(at: now.addingTimeInterval(-25 * 60), org: "demo-Atlas", five: 51, week: 34.8),
                       UsageSample(at: now, org: "demo-Atlas", five: 62, week: 35)]
-        st.lastStatus = Words("已切到 Atlas｜原因：自动：5 小时用量 90%，到了切换阈值；等满 10m0s，还有 1 个会话在跑"
+        st.lastStatus = Words("已切到 Atlas｜原因：自动：5 小时用量 90%，到了切换阈值；等满 10m0s，还有 1 个会话在跑：「Fix the login test」"
                               + "｜会话：新增 3 个、更新 15 个｜Desktop：已切到 Atlas，并重启了 Desktop（0m5s）"
                               + "｜Chrome：扩展已跟到 Atlas（未重启 Chrome）；Desktop 现在没连 Chrome，下次用时会连上"
                               + "｜接力：已送达 1/1｜Connector：Atlas 里还要连：Hex（已在 Chrome 打开 connector 设置页：点 Connect 授权一次）；Atlas 没开放 Google Drive，要 team 管理员开",
@@ -516,10 +515,12 @@ enum PanelDemo {
 /// too long to take in (12-17), so the panel lists it: parts without a label on top, then each
 /// "label：value" part with its "；"-separated points one per line.
 enum StatusText {
-    /// Splits `s` at `sep`, but not inside brackets: "Hex（已在 Chrome 打开…：点…）" stays whole.
+    /// Splits `s` at `sep`, but not inside brackets: "Hex（已在 Chrome 打开…：点…）" stays whole,
+    /// and so does a session's title in 「」, whatever it holds.
     static func split(_ s: String, on sep: Character) -> [String] {
-        var parts: [String] = [], cur = "", depth = 0
+        var parts: [String] = [], cur = "", depth = 0, quoted = false
         for ch in s {
+            if quoted || ch == "「" { quoted = ch != "」"; cur.append(ch); continue }
             if ch == "（" || ch == "(" { depth += 1 } else if ch == "）" || ch == ")" { depth = max(0, depth - 1) }
             if ch == sep && depth == 0 { parts.append(cur); cur = "" } else { cur.append(ch) }
         }

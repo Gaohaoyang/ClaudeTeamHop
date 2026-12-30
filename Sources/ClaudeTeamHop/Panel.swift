@@ -88,6 +88,8 @@ struct PlanStep: Identifiable, Equatable {
 struct Banner: Equatable {
     var text: String
     var detail: String?
+    /// The titles of the sessions a switch waits for.
+    var sessions: [String] = []
     var switchNow = false
 }
 
@@ -291,6 +293,13 @@ struct PanelView: View {
                 Text(b.text).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                 if let d = b.detail {
                     Text(d).font(.system(size: 10.5)).foregroundColor(Color(Palette.mute)).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(b.sessions.enumerated()), id: \.offset) { _, title in
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("–").foregroundColor(Color(Palette.mute))
+                        Text(title).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.system(size: 11.5))
                 }
             }
             Spacer(minLength: 4)

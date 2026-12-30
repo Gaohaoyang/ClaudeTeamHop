@@ -118,7 +118,8 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   is not waited for: its turn stays open until you answer, and nothing is in flight in it.
   A session whose process started with nothing to do can read as mid-turn until Desktop
   disconnects it, in which case the switch waits its full 10 minutes.
-  The panel shows what it is waiting for and can switch at once or cancel. Set
+  The notification and the panel name the sessions it is waiting for, and the panel can switch
+  at once or cancel. If the wait runs out, the switch's report names the ones it cut. Set
   `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
 - A team that reaches the threshold and holds a free limit reset ("Reset for free" on the
   Usage page) uses the reset first, after the same 60-second notice, and stays where it is: no

@@ -402,7 +402,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 }
                 let waited = p.waitingSince.map { Date().timeIntervalSince($0) } ?? 0
                 let waitFor = now.waitFor
-                switch cfg.policy.idleVerdict(running: waitFor.count, waited: waited, usage: usage) {
+                switch cfg.policy.idleVerdict(running: waitFor.map(\.title), waited: waited, usage: usage) {
                 case .go(let note):
                     self.pending = nil
                     // What the decision rested on, so that a wrong one can be traced afterwards.
@@ -416,11 +416,11 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                                       + (note.map { "；\($0)" } ?? ""),
                                   resetThere: p.resetThere, otherModel: p.otherModel)
                 case .wait:
-                    let names = waitFor.map { "「\($0.title)」" }.joined()
+                    let titles = waitFor.map(\.title), names = Policy.names(titles)
                     if p.waitingSince == nil {
                         p.waitingSince = Date()
                         Log.info("自动切换先等一等：\(waitFor.count) 个会话还在跑（\(names)），等这一轮跑完再切到 \(p.team.name)，最多等 \(mmss(cfg.policy.idleWaitMax))")
-                        notify("ClaudeTeamHop · 先不切", "\(waitFor.count) 个会话还在跑，等这一轮跑完再切到 \(p.team.name)（最多等 \(mmss(cfg.policy.idleWaitMax))）。要现在就切或取消，点菜单栏的 ClaudeTeamHop。")
+                        notify("ClaudeTeamHop · 先不切", cfg.policy.waitNotice(running: titles, team: p.team.name))
                     } else if Set(waitFor.map(\.id)) != Set(p.running.map(\.id)) {
                         Log.info("还在等（已等 \(mmss(waited))）：\(waitFor.count) 个会话在跑（\(names)）")
                     }

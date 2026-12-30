@@ -12,36 +12,36 @@ final class IdleWaitTests: XCTestCase {
     }
 
     func testNothingRunningSwitchesAtOnce() {
-        XCTAssertEqual(policy.idleVerdict(running: 0, waited: 0, usage: usage(90)), .go(note: nil))
+        XCTAssertEqual(policy.idleVerdict(running: [], waited: 0, usage: usage(90)), .go(note: nil))
     }
 
     func testRunningTurnsHoldTheSwitch() {
-        XCTAssertEqual(policy.idleVerdict(running: 2, waited: 0, usage: usage(90)), .wait)
-        XCTAssertEqual(policy.idleVerdict(running: 1, waited: 599, usage: usage(96.9)), .wait)
+        XCTAssertEqual(policy.idleVerdict(running: ["a", "b"], waited: 0, usage: usage(90)), .wait)
+        XCTAssertEqual(policy.idleVerdict(running: ["a"], waited: 599, usage: usage(96.9)), .wait)
     }
 
     func testSwitchesOnceTheTurnsEnd() {
-        XCTAssertEqual(policy.idleVerdict(running: 0, waited: 95, usage: usage(91)), .go(note: "等了 1m35s，会话都跑完了"))
+        XCTAssertEqual(policy.idleVerdict(running: [], waited: 95, usage: usage(91)), .go(note: "等了 1m35s，会话都跑完了"))
     }
 
     func testGivesUpWhenTheWaitRunsOut() {
-        XCTAssertEqual(policy.idleVerdict(running: 1, waited: 600, usage: usage(93)), .go(note: "等满 10m0s，还有 1 个会话在跑"))
+        XCTAssertEqual(policy.idleVerdict(running: ["a"], waited: 600, usage: usage(93)), .go(note: "等满 10m0s，还有 1 个会话在跑：「a」"))
     }
 
     func testStopsWaitingCloseToTheLimit() {
-        XCTAssertEqual(policy.idleVerdict(running: 3, waited: 30, usage: usage(97)), .go(note: "用量到 97%，不再等，还有 3 个会话在跑"))
-        XCTAssertEqual(policy.idleVerdict(running: 1, waited: 30, usage: usage(60, weekly: 98)), .go(note: "用量到 98%，不再等，还有 1 个会话在跑"))
+        XCTAssertEqual(policy.idleVerdict(running: ["a", "b", "c"], waited: 30, usage: usage(97)), .go(note: "用量到 97%，不再等，还有 3 个会话在跑：「a」「b」「c」"))
+        XCTAssertEqual(policy.idleVerdict(running: ["a"], waited: 30, usage: usage(60, weekly: 98)), .go(note: "用量到 98%，不再等，还有 1 个会话在跑：「a」"))
     }
 
     func testUnreadableUsageDoesNotEndTheWait() {
-        XCTAssertEqual(policy.idleVerdict(running: 1, waited: 30, usage: usage(0, weekly: 0, error: "HTTP 500")), .wait)
-        XCTAssertEqual(policy.idleVerdict(running: 1, waited: 30, usage: nil), .wait)
+        XCTAssertEqual(policy.idleVerdict(running: ["a"], waited: 30, usage: usage(0, weekly: 0, error: "HTTP 500")), .wait)
+        XCTAssertEqual(policy.idleVerdict(running: ["a"], waited: 30, usage: nil), .wait)
     }
 
     func testWaitingCanBeTurnedOff() {
         var off = policy
         off.idleWaitMax = 0
-        XCTAssertEqual(off.idleVerdict(running: 2, waited: 0, usage: usage(90)), .go(note: "还有 2 个会话在跑（没开等待）"))
+        XCTAssertEqual(off.idleVerdict(running: ["a", "b"], waited: 0, usage: usage(90)), .go(note: "还有 2 个会话在跑（没开等待）：「a」「b」"))
     }
 
     func testConfigDefaultsAndOverrides() throws {

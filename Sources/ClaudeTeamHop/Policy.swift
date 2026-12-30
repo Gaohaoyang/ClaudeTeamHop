@@ -24,15 +24,25 @@ struct Policy {
     /// An org change cuts every running turn: the work in flight is thrown away, queued messages
     /// are lost, and the session has to be woken by the relay. Most turns end within a few
     /// minutes, so a due automatic switch holds on until none is running, within these limits.
-    func idleVerdict(running: Int, waited: TimeInterval, usage: OrgUsage?) -> IdleVerdict {
+    /// `titles` are the running sessions'; a note about turns that are cut names them.
+    func idleVerdict(running titles: [String], waited: TimeInterval, usage: OrgUsage?) -> IdleVerdict {
+        let running = titles.count
         if running == 0 { return .go(note: waited > 0 ? "等了 \(mmss(waited))，会话都跑完了" : nil) }
-        if idleWaitMax <= 0 { return .go(note: "还有 \(running) 个会话在跑（没开等待）") }
+        if idleWaitMax <= 0 { return .go(note: "还有 \(running) 个会话在跑（没开等待）：\(Policy.names(titles))") }
         if let u = usage, u.error == nil, u.peak >= noWaitAt {
-            return .go(note: "用量到 \(Int(u.peak.rounded()))%，不再等，还有 \(running) 个会话在跑")
+            return .go(note: "用量到 \(Int(u.peak.rounded()))%，不再等，还有 \(running) 个会话在跑：\(Policy.names(titles))")
         }
-        if waited >= idleWaitMax { return .go(note: "等满 \(mmss(idleWaitMax))，还有 \(running) 个会话在跑") }
+        if waited >= idleWaitMax { return .go(note: "等满 \(mmss(idleWaitMax))，还有 \(running) 个会话在跑：\(Policy.names(titles))") }
         return .wait
     }
+
+    /// The notification when a due switch starts to wait.
+    func waitNotice(running titles: [String], team: String) -> String {
+        "\(titles.count) 个会话还在跑：\(Policy.names(titles))。等这一轮跑完再切到 \(team)（最多等 \(mmss(idleWaitMax))）。要现在就切或取消，点菜单栏的 ClaudeTeamHop。"
+    }
+
+    /// "「A」「B」"
+    static func names(_ titles: [String]) -> String { titles.map { "「\($0)」" }.joined() }
 
     var summary: String {
         "5 小时到 \(Int(fiveHourSwitchAt))% 或周用量（整周或单个模型如 Fable 的周限额）到 \(Int(weeklySwitchAt))% 时切走；只切到 5 小时 < \(Int(targetFiveHourMax))%、周 < \(Int(targetWeeklyMax))% 的 team；先选周用量最少的，相差不到 \(Int(Policy.evenWithin)) 个百分点时选缺 connector 最少的"
