@@ -116,8 +116,9 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   not taken as proof. What each decision rested on goes to the log ("判断依据：…").
   A session stopped at a permission prompt or a question
   is not waited for: its turn stays open until you answer, and nothing is in flight in it.
-  A session whose process started with nothing to do can read as mid-turn until Desktop
-  disconnects it, in which case the switch waits its full 10 minutes.
+  A session that Desktop has only opened logs the start of a turn too, with nothing to do. Its
+  transcript tells the two apart: with no request to the model since it was opened, it is not
+  waited for.
   The notification and the panel name the sessions it is waiting for, and the panel can switch
   at once or cancel. If the wait runs out, the switch's report names the ones it cut. Set
   `idleWaitMinutes` (0 turns the wait off) and `noWaitAt` in the config.
@@ -173,6 +174,11 @@ A macOS menu bar app (with a CLI) for people who belong to several Claude teams.
   Code brings them back only when the session opens. The message says not to set them up again. Messages you had sent it that were still waiting in its queue are lost with
   the turn, so they are added to the "continue" message.
   It checks each message reached the session's transcript.
+  Opening a session brings Desktop to the front, where your typing would land in its prompt box,
+  so before each one the app waits until you have not pressed a key for 3 seconds (60 seconds at
+  most). A box that holds text is left alone, and a notification names the session. The message is
+  kept, also across a restart of the app: open the session and empty its box, and it is sent a few
+  seconds later, unless you have continued the session yourself.
 - **Pages (artifacts) across teams.** A page belongs to the team it was published in; from
   another team it cannot be read, changed or commented on. ClaudeTeamHop keeps a list of the
   pages your sessions published and the team each one lives in (the team Desktop was on when
@@ -238,6 +244,7 @@ for, and separately the ones that only wait for your approval or answer.
 A session the switch log missed can be named: `relay-missed local_…` (one that is mid-turn
 again is left out). `panel-preview <png> --demo` draws the panel with made-up teams into a
 picture (without `--demo`, with yours; `--dark` for dark mode).
+`relay-missed --only local_…` sends to the named sessions alone.
 
 `swift test` runs the unit tests.
 

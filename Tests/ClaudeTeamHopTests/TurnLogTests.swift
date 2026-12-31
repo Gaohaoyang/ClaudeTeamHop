@@ -105,6 +105,33 @@ final class TurnLogTests: XCTestCase {
         XCTAssertEqual(turns.ended[a], at(30))
     }
 
+    // MARK: sessions Desktop only opened
+
+    func opened(_ s: TimeInterval, _ id: String) -> String { line(s, "[CCD] Warming session \(id)") }
+    func sent(_ s: TimeInterval, _ id: String) -> String { line(s, "[info] LocalSessions.sendMessage: sessionId=\(id), messageLength=9") }
+
+    /// 12-30 23:45: Desktop opened a session whose background tasks had been stopped. Its process
+    /// logged start lines for the notes about them and then did nothing.
+    func testAStartLineRightAfterOpeningIsMarked() throws {
+        let log = try write("main.log", [opened(10, a), started(16, a), started(16, a), started(17, b)])
+        let turns = DesktopLog.turns(since: t0, files: [log])
+        XCTAssertEqual(turns.open, [a: at(16), b: at(17)])
+        XCTAssertEqual(turns.opened, [a: at(10)])
+    }
+
+    func testAMessageOrALaterStartMakesItATurn() throws {
+        let log = try write("main.log", [opened(10, a), started(16, a), sent(18, a), started(18, a),
+                                         opened(10, b), started(12, b), started(60, b)])
+        let turns = DesktopLog.turns(since: t0, files: [log])
+        XCTAssertEqual(turns.open, [a: at(16), b: at(12)])
+        XCTAssertTrue(turns.opened.isEmpty)
+    }
+
+    func testAMessageBeforeTheFirstStartLineMakesItATurnToo() throws {
+        let log = try write("main.log", [opened(10, a), sent(12, a), started(13, a), opened(20, b), started(21, b), completed(30, b), started(31, b)])
+        XCTAssertTrue(DesktopLog.turns(since: t0, files: [log]).opened.isEmpty)
+    }
+
     func testATurnIsFollowedAcrossARotatedLog() throws {
         let older = try write("main1.log", [started(10, a), started(20, b)])
         let newer = try write("main.log", [completed(300, b), line(310, "something else")])
@@ -137,8 +164,9 @@ final class ReadingTests: XCTestCase {
     func ago(_ seconds: TimeInterval) -> Date { now.addingTimeInterval(-seconds) }
     func ms(_ secondsAgo: TimeInterval) -> Double { ago(secondsAgo).timeIntervalSince1970 * 1000 }
     func read(turns: DesktopLog.Turns = .init(), asks: [String: (at: Date, tool: String)] = [:],
-              previous: [Sessions.Running] = []) -> Sessions.Reading {
-        Sessions.reading(org: "here", floor: floor, turns: turns, asks: { _ in asks }, previous: previous, at: now, root: root)
+              previous: [Sessions.Running] = [], worked: Bool? = nil) -> Sessions.Reading {
+        Sessions.reading(org: "here", floor: floor, turns: turns, asks: { _ in asks }, previous: previous,
+                         worked: { _, _ in worked }, at: now, root: root)
     }
     /// A session that the look `seen` seconds ago found mid-turn.
     func was(_ id: String, _ title: String, since: TimeInterval, seen: TimeInterval = 15) -> Sessions.Running {
@@ -159,6 +187,30 @@ final class ReadingTests: XCTestCase {
         try Data("{ not a record".utf8).write(to: folder.appendingPathComponent("local_broken.json"))
         let r = read(turns: .init(open: ["local_broken": ago(4900), "local_norecord": ago(30)]))
         XCTAssertEqual(r.working.map(\.id), ["local_broken", "local_norecord"])
+    }
+
+    /// Opened, start lines logged, nothing asked of the model since: there is nothing to wait for.
+    func testASessionThatWasOnlyOpenedIsNotRunning() throws {
+        try write("opened", ["title": "Opened"])
+        let turns = DesktopLog.Turns(open: ["local_opened": ago(240)], opened: ["local_opened": ago(246)])
+        XCTAssertTrue(read(turns: turns, worked: false).waitFor.isEmpty)
+        XCTAssertTrue(read(turns: turns, previous: [was("local_opened", "Opened", since: 240)], worked: false).waitFor.isEmpty)
+        XCTAssertTrue(read(turns: turns, worked: false).evidence.contains("「Opened」"))
+        XCTAssertEqual(read(turns: turns, worked: true).working.map(\.id), ["local_opened"])
+        XCTAssertEqual(read(turns: turns, worked: nil).working.map(\.id), ["local_opened"], "not known: it counts")
+        XCTAssertEqual(read(turns: .init(open: ["local_opened": ago(240)]), worked: false).working.map(\.id), ["local_opened"], "not just opened: the log is right")
+    }
+
+    func testASessionOpenedAMomentAgoStillCounts() throws {
+        try write("opened", ["title": "Opened"])
+        let r = read(turns: .init(open: ["local_opened": ago(4)], opened: ["local_opened": ago(6)]), worked: false)
+        XCTAssertEqual(r.working.map(\.id), ["local_opened"])
+    }
+
+    func testAnOpenTurnInTheRecordCountsWhateverTheTranscriptSays() throws {
+        try write("opened", ["title": "Opened", "turnOpenAt": ms(240)])
+        let r = read(turns: .init(open: ["local_opened": ago(240)], opened: ["local_opened": ago(246)]), worked: false)
+        XCTAssertEqual(r.working.map(\.id), ["local_opened"])
     }
 
     func testAnArchivedSessionIsNotRunningWhateverTheLogSays() throws {

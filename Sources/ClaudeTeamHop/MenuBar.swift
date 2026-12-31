@@ -76,7 +76,8 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// How long to leave Chrome alone after each failed try to move it; then it gives up.
     static let followRetry: [TimeInterval] = [60, 300, 900]
 
-    /// Runs while a relay is held until the user approves Desktop on the new team (`HeldRelay`).
+    /// Runs while a relay is held (`HeldRelay`): until the user approves Desktop on the new team,
+    /// or for sessions whose prompt box holds text.
     private var heldTimer: Timer?
     private var heldChecking = false
     static let heldEvery: TimeInterval = 10
@@ -119,7 +120,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         armHeld()
     }
 
-    // MARK: a relay held until the approval
+    // MARK: a relay held until the approval, or until a prompt box is empty
 
     private func armHeld() {
         if HeldRelay.load() == nil {
@@ -135,6 +136,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         heldChecking = true
         DispatchQueue.global(qos: .utility).async {
             let held = HeldRelay.load()
+            if let held, !held.waitsForApproval { self.checkBoxes(held); return }
             let step = held.map { $0.step(currentOrg: DesktopLog.currentOrg(), lines: Approval.log(since: $0.since)) }
             DispatchQueue.main.async {
                 self.heldChecking = false
@@ -143,6 +145,39 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 HeldRelay.clear()  // before anything is sent: a message lost is better than one sent twice
                 self.armHeld()
                 if step == .deliver { self.deliverHeld(held) } else { self.dropHeld(held) }
+            }
+        }
+    }
+
+    /// A session kept because of the text in its box goes on once the user has it in front with
+    /// the box empty. It is not brought to the front for a look. Runs off the main thread.
+    private func checkBoxes(_ held: HeldRelay) {
+        let front = Relay.focusedSession()
+        let text = front.flatMap { held.ids.contains($0) ? Relay.boxText() : nil }
+        let step = held.boxStep(currentOrg: DesktopLog.currentOrg(), front: front, text: text, idle: Typing.idle())
+        // One that the user has continued already needs nothing.
+        let mine = step == .deliver ? front.flatMap { held.only([$0]) } : nil
+        let plan = mine?.leftNow()
+        let due = plan.map { !$0.sessions.isEmpty || $0.models?.isEmpty == false } ?? false
+        DispatchQueue.main.async {
+            self.heldChecking = false
+            guard step != .wait, !self.busy, self.pending == nil else { return }
+            if step == .drop {
+                HeldRelay.clear()
+                self.armHeld()
+                self.dropHeld(held)
+                return
+            }
+            guard let front, let plan else { return }
+            HeldRelay.forget([front])  // before it is sent, as above
+            self.armHeld()
+            guard due else { return }
+            let title = plan.sessions.first?.title ?? plan.models?.first?.title ?? front
+            self.background("让会话继续") {
+                Log.info("「\(title)」的输入框空了，让它继续")
+                let r = Relay.deliver(plan)
+                Log.info("输入框空了之后的接力：\(r)")
+                return Words("「\(title)」的输入框空了：\(r)", "“\(title)” was told to go on now that its prompt box is empty")
             }
         }
     }
@@ -652,7 +687,7 @@ final class MenuBarApp: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return Words(r.summary + (ok ? "｜重启 Chrome 后扩展已切好" : "｜重启 Chrome 后扩展仍未切好"),
                              ok ? "Switched to \(team.name) (Chrome restarted to follow)" : "Desktop is on \(team.name); Chrome did not follow even after a restart (the log says why)")
             }
-            return Words(r.summary, HeldRelay.load() != nil ? "On \(team.name): press Approve in Desktop, then the interrupted sessions go on"
+            return Words(r.summary, HeldRelay.load()?.waitsForApproval == true ? "On \(team.name): press Approve in Desktop, then the interrupted sessions go on"
                          : r.desktopOk && r.chromeOk ? "Switched to \(team.name)"
                          : r.desktopOk ? "Desktop is on \(team.name); Chrome has not followed yet (the log says why)"
                          : "The switch to \(team.name) did not finish (the log says why)")

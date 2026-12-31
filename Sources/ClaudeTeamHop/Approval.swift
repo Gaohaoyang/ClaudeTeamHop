@@ -53,12 +53,19 @@ enum Approval {
 /// A relay that could not go out because Desktop still waited for the approval. Kept in a file,
 /// so that it outlives the switch and a restart of the app; the menu bar app sends it once the
 /// approval is given.
+///
+/// The same file keeps the sessions the relay left alone because their prompt box held text
+/// (`boxes`). Each goes on once the user has it in front with the box empty.
 struct HeldRelay: Codable {
     /// When the switch landed that it belongs to; Desktop asked for the approval after that.
     var since: Date
     /// The team it is for.
     var org: String
     var plan: Relay.Plan
+    /// Held for text in the prompt boxes; otherwise for the approval.
+    var boxes: Bool? = nil
+
+    var waitsForApproval: Bool { boxes != true }
 
     enum Step: Equatable {
         case wait, deliver
@@ -71,6 +78,53 @@ struct HeldRelay: Codable {
         guard let currentOrg else { return .wait }
         guard currentOrg == org else { return .drop }
         return Approval.given(lines, org: org, now: now) ? .deliver : .wait
+    }
+
+    /// The same for sessions held for the text in their boxes. `front` is the session Desktop
+    /// shows, `text` what its box holds (nil: not read) and `idle` how long ago a key was pressed:
+    /// a box just cleared may be about to get the user's own message.
+    func boxStep(currentOrg: String?, front: String?, text: String?, idle: TimeInterval) -> Step {
+        guard let currentOrg else { return .wait }
+        guard currentOrg == org else { return .drop }
+        guard let front, ids.contains(front), let text, idle >= 5 else { return .wait }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .deliver : .wait
+    }
+
+    /// Every session it holds something for.
+    var ids: Set<String> { Set(plan.sessions.map(\.sessionId) + (plan.models ?? []).map(\.sessionId)) }
+
+    /// Only what it holds for these sessions; nil when that is nothing.
+    func only(_ ids: Set<String>) -> HeldRelay? {
+        var part = self
+        part.plan.sessions = plan.sessions.filter { ids.contains($0.sessionId) }
+        let models = (plan.models ?? []).filter { ids.contains($0.sessionId) }
+        part.plan.models = models.isEmpty ? nil : models
+        return part.ids.isEmpty ? nil : part
+    }
+
+    func without(_ ids: Set<String>) -> HeldRelay? { only(self.ids.subtracting(ids)) }
+
+    /// `plan` held for the boxes, together with what is held for them on the same team already.
+    static func adding(_ plan: Relay.Plan, org: String, since: Date, to old: HeldRelay?) -> HeldRelay {
+        var new = HeldRelay(since: since, org: org, plan: plan, boxes: true)
+        if let old, old.boxes == true, old.org == org, let rest = old.without(new.ids) {
+            new.plan.sessions = rest.plan.sessions + plan.sessions
+            let models = (rest.plan.models ?? []) + (plan.models ?? [])
+            new.plan.models = models.isEmpty ? nil : models
+        }
+        return new
+    }
+
+    /// Keeps `plan` for later; sessions held before that have gone on by now are let go.
+    static func keep(_ plan: Relay.Plan, org: String) {
+        let old = load().flatMap { held in held.only(Set(held.leftNow().sessions.map(\.sessionId) + (held.leftNow().models ?? []).map(\.sessionId))) }
+        adding(plan, org: org, since: Date(), to: old).save()
+    }
+
+    /// Lets go of these sessions.
+    static func forget(_ ids: Set<String>) {
+        guard let held = load() else { return }
+        if let rest = held.without(ids) { rest.save() } else { clear() }
     }
 
     /// The plan without the sessions that have gone on since: the user sent them something

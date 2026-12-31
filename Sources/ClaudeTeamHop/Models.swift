@@ -132,11 +132,11 @@ enum Models {
     /// Types `/model <id>` into each session and waits for Desktop to record it. Returns a line
     /// for the log, or nil when there was nothing to change. Sessions moved to the other model are
     /// remembered; those moved back are forgotten.
-    static func apply(_ changes: [Relay.ModelSet], ax: AXUIElement) -> (text: String?, done: Set<String>) {
-        guard !changes.isEmpty else { return (nil, []) }
+    static func apply(_ changes: [Relay.ModelSet], ax: AXUIElement) -> (text: String?, done: Set<String>, drafts: Set<String>) {
+        guard !changes.isEmpty else { return (nil, [], []) }
         var moved = moved()
         var done: [String] = [], drafts: [String] = [], failed: [String] = []
-        var doneIds: Set<String> = []
+        var doneIds: Set<String> = [], draftIds: Set<String> = []
         for c in changes {
             let command = "/model \(c.model)"
             var outcome = Relay.type(command, into: c.sessionId, ax: ax, written: command,
@@ -153,7 +153,9 @@ enum Models {
                 doneIds.insert(c.sessionId)
                 if moved[c.sessionId] == c.model { moved[c.sessionId] = nil }  // back on the model it was on
                 else if moved[c.sessionId] == nil, let from = c.from { moved[c.sessionId] = from }
-            case .draft: drafts.append(c.title)
+            case .draft:
+                drafts.append(c.title)
+                draftIds.insert(c.sessionId)
             case .failed(let why): failed.append("\(c.title)（\(why)）")
             }
         }
@@ -161,7 +163,7 @@ enum Models {
         var text = "换模型 \(done.count)/\(changes.count)"
         if !drafts.isEmpty { text += "；输入框里有没发出的文字、没换：" + drafts.joined(separator: "、") }
         if !failed.isEmpty { text += "；没换成：" + failed.joined(separator: "、") }
-        return (text, doneIds)
+        return (text, doneIds, draftIds)
     }
 
     /// Forgets sessions that are no longer to be moved back (archived, or put on yet another model).

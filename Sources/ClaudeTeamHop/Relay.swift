@@ -87,7 +87,7 @@ enum Relay {
         return nil
     }
 
-    private static func tailText(_ path: String, bytes: UInt64 = 4_000_000) -> String? {
+    static func tailText(_ path: String, bytes: UInt64 = 4_000_000) -> String? {
         guard let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
         let size = (try? h.seekToEnd()) ?? 0
@@ -218,14 +218,42 @@ enum Relay {
         return plan
     }
 
+    /// What is left of `plan` when the prompt boxes held text: these messages, and the model
+    /// changes of these sessions. nil when that is nothing.
+    static func leftover(_ plan: Plan, sessions: [Item], models: Set<String>) -> Plan? {
+        var left = plan
+        let changes = (plan.models ?? []).filter { models.contains($0.sessionId) }
+        left.models = changes.isEmpty ? nil : changes
+        left.sessions = sessions.map { item in
+            // Its model has changed: the message already says so and needs nothing more.
+            var item = item
+            if !models.contains(item.sessionId) { item.modelNote = nil; item.needsModel = nil }
+            return item
+        }
+        return left.sessions.isEmpty && left.models == nil ? nil : left
+    }
+
     enum Outcome: Equatable { case sent, draft, failed(String) }
 
     /// The session Desktop has in front, from its log.
     static func focusedSession(bytes: Int = 6_000_000) -> String? {
-        for line in DesktopLog.lines(since: Date().addingTimeInterval(-86_400), bytes: bytes).reversed() where line.contains("setFocusedSession") {
-            if let g = DesktopLog.groups(#"setFocusedSession: sessionId=(local_[0-9a-f-]+|null)"#, line) { return g[1] == "null" ? nil : g[1] }
+        for line in DesktopLog.tail(Paths.desktopLog, bytes: bytes).reversed() where line.contains("setFocusedSession") {
+            guard let g = DesktopLog.groups(#"setFocusedSession: sessionId=(local_[0-9a-f-]+|null)"#, line) else { continue }
+            guard let t = DesktopLog.date(line), t >= Date().addingTimeInterval(-86_400) else { return nil }
+            return g[1] == "null" ? nil : g[1]
         }
         return nil
+    }
+
+    /// What the prompt box Desktop shows now holds; nil when there is none.
+    static func boxText() -> String? {
+        guard let app = Desktop.app else { return nil }
+        let ax = AX.appElement(app)
+        return promptBox(ax).map(AX.value)
+    }
+
+    private static func promptBox(_ ax: AXUIElement) -> AXUIElement? {
+        AX.first(in: AX.windows(ax)) { AX.role($0) == "AXTextArea" && AX.label($0) == "Prompt" }
     }
 
     /// Brings `id` to the front of Desktop and returns its prompt box.
@@ -237,9 +265,7 @@ enum Relay {
             DesktopLog.lines(since: t.addingTimeInterval(-1)).contains { $0.contains("setFocusedSession: sessionId=\(id)") } ? true : nil
         }
         guard shown != nil || focusedSession(bytes: 30_000_000) == id else { return nil }
-        return waitFor(8, every: 0.5) {
-            AX.first(in: AX.windows(ax)) { AX.role($0) == "AXTextArea" && AX.label($0) == "Prompt" }
-        }
+        return waitFor(8, every: 0.5) { promptBox(ax) }
     }
 
     /// Types `item.message` into its session's prompt box and presses Send. A box that already
@@ -250,8 +276,13 @@ enum Relay {
     }
 
     /// Opens session `id`, puts `text` in its prompt box and presses Send. Done once the box shows
-    /// `written` and Desktop's log has a line with `logged` after the press.
+    /// `written` and Desktop's log has a line with `logged` after the press. It first waits for a
+    /// pause in the user's typing, which would go into the box.
     static func type(_ text: String, into id: String, ax: AXUIElement, written: String, logged: String) -> Outcome {
+        let asked = Date()
+        let paused = Typing.waitForPause()
+        let waited = Date().timeIntervalSince(asked)
+        if waited >= 1 { Log.info("你在打字，等了 \(mmss(waited)) 再打开会话" + (paused ? "" : "（还没停，不再等）")) }
         guard let box = open(id, ax: ax) else { return .failed("打不开这个会话或找不到输入框") }
         if !AX.value(box).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .draft }
         AXUIElementSetAttributeValue(box, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -271,15 +302,21 @@ enum Relay {
     }
 
     /// Sends every message, checks each one reached its transcript, then puts back the session
-    /// that was in front. Returns a one-line report.
-    static func deliver(_ plan: Plan) -> String {
+    /// that was in front. Returns a one-line report. Sessions left alone because their box holds
+    /// text are kept (`HeldRelay`) and go on once it is empty; `keep: false` drops them.
+    static func deliver(_ plan: Plan, keep: Bool = true) -> String {
         guard let app = Desktop.app else { return "Desktop 没在运行" }
         let ax = AX.appElement(app)
         let before = focusedSession()
-        var sent: [Item] = [], drafts: [String] = [], failed: [String] = []
+        var sent: [Item] = [], drafts: [Item] = [], failed: [String] = []
         // Models first, so that the messages run on the model they are meant for.
         let models = Models.apply(plan.models ?? [], ax: ax)
         for var item in plan.sessions {
+            if models.drafts.contains(item.sessionId) {
+                drafts.append(item)  // the box that kept the model from changing
+                Log.info("接力 \(item.title)：\(Outcome.draft)")
+                continue
+            }
             if let note = item.modelNote {
                 if models.done.contains(item.sessionId) {
                     let tail = "（\(item.marker)）"
@@ -293,7 +330,7 @@ enum Relay {
             if case .failed = outcome { Thread.sleep(forTimeInterval: 2); outcome = send(item, ax: ax) }
             switch outcome {
             case .sent: sent.append(item)
-            case .draft: drafts.append(item.title)
+            case .draft: drafts.append(item)
             case .failed(let why): failed.append("\(item.title)（\(why)）")
             }
             Log.info("接力 \(item.title)：\(outcome)")
@@ -303,7 +340,14 @@ enum Relay {
         if let before, !plan.sessions.contains(where: { $0.sessionId == before }) { _ = open(before, ax: ax) }
         var text = plan.sessions.isEmpty ? "" : "已送达 \(sent.count - unseen.count)/\(plan.sessions.count)"
         if let m = models.text { text += (text.isEmpty ? "" : "；") + m }
-        if !drafts.isEmpty { text += "；输入框里有没发出的文字、没动：" + drafts.joined(separator: "、") }
+        var kept = false
+        if keep, let rest = leftover(plan, sessions: drafts, models: models.drafts), let org = DesktopLog.currentOrg() {
+            HeldRelay.keep(rest, org: org)
+            kept = true
+            let titles = Policy.names(drafts.isEmpty ? (rest.models ?? []).map(\.title) : drafts.map(\.title))
+            notify("ClaudeTeamHop · 有会话还没继续", String("\(titles)的输入框里有字，我没动。打开它、清空输入框，我就让它继续。".prefix(220)))
+        }
+        if !drafts.isEmpty { text += "；输入框里有字、先没发" + (kept ? "（打开它并清空后自动继续）" : "") + "：" + Policy.names(drafts.map(\.title)) }
         if text.hasPrefix("；") { text.removeFirst() }
         if !failed.isEmpty { text += "；没送到：" + failed.joined(separator: "、") }
         return text

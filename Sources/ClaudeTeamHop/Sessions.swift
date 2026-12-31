@@ -161,10 +161,15 @@ enum Sessions {
     /// has an end line for it since it was last seen running: not reading it as running proves
     /// nothing (2026-12-14 00:59: a session 81 minutes into a turn read as idle once, and the
     /// switch cut it).
+    ///
+    /// A session Desktop has only opened (`turns.opened`) logs start lines too. It is mid-turn
+    /// unless its transcript shows that it asked nothing of the model since (`worked`: false).
     static func reading(org: String, floor: Date, turns: DesktopLog.Turns,
                         asks: (_ since: Date) -> [String: (at: Date, tool: String)],
-                        previous: [Running] = [], at now: Date = Date(), root: URL = Sessions.root) -> Reading {
+                        previous: [Running] = [], worked: (_ id: String, _ since: Date) -> Bool? = { _, _ in nil },
+                        at now: Date = Date(), root: URL = Sessions.root) -> Reading {
         let inRecords = running(in: org, after: floor, root: root)
+        var onlyOpened: [(id: String, title: String)] = []
         var open = Dictionary(inRecords.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for (id, since) in turns.open {
             if let known = open[id] {
@@ -174,7 +179,12 @@ enum Sessions {
             // Read by name: a record that cannot be listed or read still counts when the log shows its turn.
             let record = Sessions.record(id, in: org, root: root)
             if (record?["isArchived"] as? Bool) == true { continue }
-            open[id] = Running(id: id, title: (record?["title"] as? String) ?? "未命名会话", since: since)
+            let title = (record?["title"] as? String) ?? "未命名会话"
+            if let opened = turns.opened[id], now.timeIntervalSince(since) >= 10, worked(id, opened) == false {
+                onlyOpened.append((id, title))
+                continue
+            }
+            open[id] = Running(id: id, title: title, since: since)
         }
         let all = open.values.sorted { ($0.since, $0.id) < ($1.since, $1.id) }
         let oldest = (all + previous).map(\.since).min()
@@ -183,10 +193,11 @@ enum Sessions {
 
         let listed = Set(all.map(\.id))
         var notes = ["记录里 \(inRecords.count) 个会话有没结束的一轮，Desktop 日志里 \(turns.open.count) 个"]
+        for s in onlyOpened { notes.append("「\(s.title)」只是被打开了，对话记录里没有新的请求，不算在跑") }
         var unconfirmed: [Running] = []
         let clock = DateFormatter()
         clock.dateFormat = "HH:mm:ss"
-        for s in previous where !listed.contains(s.id) {
+        for s in previous where !listed.contains(s.id) && !onlyOpened.contains(where: { $0.id == s.id }) {
             // Log time has 1 s resolution.
             let lastSeen = (s.seen ?? now).timeIntervalSince1970.rounded(.down)
             if let ended = turns.ended[s.id], ended.timeIntervalSince1970 >= lastSeen {
@@ -198,6 +209,30 @@ enum Sessions {
         }
         return Reading(org: org, working: parts.working, asking: parts.asking, unconfirmed: unconfirmed,
                        evidence: notes.joined(separator: "；"))
+    }
+
+    /// Whether a session has asked the model anything since `since`, by its transcript's lines:
+    /// Claude Code writes an "api-request" line for each request. nil when there are none at all
+    /// (an older Claude Code). Replayed over the 38 times a session was opened in the logs of
+    /// 12-15 to 12-30: 4 went to work by themselves, with such a line within 2 s of their start
+    /// line; the other 34 had none until a message or a later start line.
+    static func worked(_ lines: [String], since: Date) -> Bool? {
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var known: Bool?
+        for line in lines.reversed() where line.contains("\"type\":\"api-request\"") {
+            guard let obj = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+                  (obj["type"] as? String) == "api-request",
+                  let at = (obj["timestamp"] as? String).flatMap({ iso.date(from: $0) }) else { continue }
+            if at >= since { return true }
+            known = false
+            break
+        }
+        return known
+    }
+
+    static func worked(_ id: String, in org: String, since: Date) -> Bool? {
+        guard let path = Relay.transcriptPath(record(id, in: org)), let text = Relay.tailText(path) else { return nil }
+        return worked(text.split(separator: "\n").map(String.init), since: since)
     }
 
     /// A session's record in `org`, read by its file name.
@@ -236,7 +271,8 @@ enum Sessions {
         let app = Desktop.app
         let floor = max(app?.launchDate ?? .distantPast, last?.at ?? .distantPast)
         var r = reading(org: org, floor: floor, turns: DesktopLog.turns(since: floor),
-                        asks: { DesktopLog.awaitingPerson(since: $0) }, previous: previous)
+                        asks: { DesktopLog.awaitingPerson(since: $0) }, previous: previous,
+                        worked: { worked($0, in: org, since: $1) })
         if app == nil { r.evidence += "；没找到 Desktop 进程" }
         return r
     }

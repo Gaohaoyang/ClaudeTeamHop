@@ -260,15 +260,22 @@ enum DesktopLog {
         var open: [String: Date] = [:]
         /// When each session's latest turn ended.
         var ended: [String: Date] = [:]
+        /// The open ones that only show start lines from right after Desktop opened the session,
+        /// and when it did: they may have nothing to do.
+        var opened: [String: Date] = [:]
     }
 
     private static func regex(_ pattern: String) -> NSRegularExpression { try! NSRegularExpression(pattern: pattern) }
     private static let session = #"(local_[0-9a-f-]+)"#
     /// Desktop logs this whenever a session's Claude Code process starts a query: a turn the
     /// person or the app sent, and equally one the session starts by itself when a background
-    /// command of its finishes. (It also logs it when a process starts with nothing to do; such
-    /// a session reads as mid-turn until its next turn ends or Desktop disconnects it.)
+    /// command of its finishes. It also logs it when it has only opened a session and the process
+    /// has nothing to do: `Turns.opened` marks those, for the transcript to settle.
     private static let turnStart = (mark: "Mapping internal session", re: regex(#"Mapping internal session \#(session) to CLI session"#))
+    private static let opening = (mark: "Warming session", re: regex(#"Warming session \#(session)"#))
+    private static let message = (mark: "LocalSessions.sendMessage", re: regex(#"LocalSessions\.sendMessage: sessionId=\#(session)"#))
+    /// How long after opening a session its process logs its first start lines (6 s on 12-30).
+    static let openingTime: TimeInterval = 20
     /// A turn is over at its "Query completed" line; a stopped turn has only its cycle line; and
     /// nothing runs in a session that was torn down, stopped, paused, disconnected or archived.
     private static let turnEnds: [(mark: String, re: NSRegularExpression)] = [
@@ -301,18 +308,36 @@ enum DesktopLog {
             if let first = all.lazy.compactMap({ date($0) }).first, first < since { break }
         }
         var out = Turns()
+        /// Sessions Desktop has opened that were sent nothing since, and when.
+        var openedAt: [String: Date] = [:]
         for line in chunks.joined() {
             if line.contains(turnStart.mark) {
                 guard let id = first(turnStart.re, line), let t = date(line), t >= since else { continue }
-                if out.open[id] == nil { out.open[id] = t }
+                let opened = openedAt[id].flatMap { t.timeIntervalSince($0) <= openingTime ? $0 : nil }
+                if out.open[id] == nil {
+                    out.open[id] = t
+                    out.opened[id] = opened
+                } else if opened == nil {
+                    out.opened[id] = nil
+                }
+            } else if line.contains(opening.mark) {
+                guard let id = first(opening.re, line), let t = date(line) else { continue }
+                openedAt[id] = t
+            } else if line.contains(message.mark) {
+                guard let id = first(message.re, line) else { continue }
+                openedAt[id] = nil
+                out.opened[id] = nil
             } else if line.contains("[LocalSessionManager] Org changed") {
                 // Changing org tears every session down.
                 guard let t = date(line), t >= since else { continue }
                 for id in out.open.keys { out.ended[id] = t }
                 out.open.removeAll()
+                out.opened.removeAll()
             } else if let end = turnEnds.first(where: { line.contains($0.mark) }) {
                 guard let id = first(end.re, line), let t = date(line), t >= since else { continue }
                 out.open[id] = nil
+                out.opened[id] = nil
+                openedAt[id] = nil
                 out.ended[id] = t
             }
         }

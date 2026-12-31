@@ -23,8 +23,9 @@ sessions, watch every team's usage and move to the best one automatically.
   claudeteamhop other-model              what happens once Fable is out on every team, and sessions stopped by a limit
   claudeteamhop relay-test <session> [--dry-run]  send a session a harmless test message (--dry-run: print the real one)
   claudeteamhop artifacts [--all]     published pages and the team each copy lives in
-  claudeteamhop relay-missed [--dry-run] [<session id>…]  resend "continue" to sessions the last switch cut off
-                                that are still stopped, and to any session named here (local_… id)
+  claudeteamhop relay-missed [--dry-run] [--only] [<session id>…]  resend "continue" to sessions the last switch cut off
+                                that are still stopped, and to any session named here (local_… id);
+                                --only: to the named ones alone
   claudeteamhop running               sessions mid-turn right now (an automatic switch waits for these)
   claudeteamhop reset-check           open Desktop's Usage page and say whether its reset button is there (presses nothing)
   claudeteamhop affected [since]      sessions a switch hurt since "yyyy-MM-dd HH:mm:ss"
@@ -214,7 +215,7 @@ case "relay-test":
     }
     writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-test-\(id).json"))
     print("transcript：\(plan.sessions.first?.transcript ?? "找不到")")
-    print(Relay.deliver(plan))
+    print(Relay.deliver(plan, keep: false))
 
 case "model-test":
     // model-test <session> <model id>: type `/model <id>` into one session, as the relay does, and
@@ -312,9 +313,15 @@ case "relay-missed":
     // stopped (one that has moved on since no longer shows an open turn from before the change).
     guard let last = DesktopLog.lastOrgChange() else { print("Desktop 的日志里没有切换记录"); exit(1) }
     let to = cfg.team(uuid: last.to) ?? Team(name: cfg.name(of: last.to), orgUuid: last.to)
-    let missed = Relay.missed(cut: Switcher.affected(since: last.at, cutAt: last.at, from: last.from, to: last.to, logBytes: 30_000_000),
-                              limited: DesktopLog.limitBlockedSessions(), named: Array(args.dropFirst()),
+    // --only: just the sessions named here, not the others that are still stopped.
+    let named = args.filter { $0.hasPrefix("local_") }
+    var missed = Relay.missed(cut: Switcher.affected(since: last.at, cutAt: last.at, from: last.from, to: last.to, logBytes: 30_000_000),
+                              limited: DesktopLog.limitBlockedSessions(), named: named,
                               running: Set(Sessions.runningNow().working.map(\.id)))
+    if args.contains("--only") {
+        missed.cut.removeAll { !named.contains($0.id) }
+        missed.limited.removeAll { !named.contains($0) }
+    }
     let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"
     let plan = Relay.makePlan(to: to, affected: missed.cut, limited: missed.limited, fromName: cfg.name(of: last.from),
                               relayID: f.string(from: last.at) + "-补发", cutAt: last.at)
@@ -322,12 +329,12 @@ case "relay-missed":
     for s in plan.sessions { print("  \(s.title)（\(s.reason)" + (s.queued.map { "，\($0) 条排队消息" } ?? "") + "）") }
     if plan.sessions.isEmpty { print("没有还停着的会话"); exit(0) }
     if args.contains("--dry-run") { exit(0) }
-    if let held = HeldRelay.load(), held.step(currentOrg: last.to, lines: Approval.log(since: held.since)) == .wait {
+    if let held = HeldRelay.load(), held.waitsForApproval, held.step(currentOrg: last.to, lines: Approval.log(since: held.since)) == .wait {
         print("Desktop 还在等你点「Approve Claude」确认，现在打不开会话；点完后会自动让它们继续")
         exit(1)
     }
     writeJSON(plan, to: Paths.logDir.appendingPathComponent("relay-\(f.string(from: last.at))-missed.json"))
-    HeldRelay.clear()  // these are the same sessions
+    HeldRelay.forget(Set(plan.sessions.map(\.sessionId)))
     let result = Relay.deliver(plan)
     Log.info("补发接力（\(Log.stamp(last.at)) 那次切换）：\(result)")
     print(result)
